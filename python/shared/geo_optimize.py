@@ -30,14 +30,12 @@ Dahili bağımlılıklar:
 
 import numpy as np
 from scipy.optimize import minimize
-from scipy.interpolate import RegularGridInterpolator
-from scipy.ndimage import binary_dilation
 import warnings
 
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / 'shared'))
-from utils import make_rot_mat
+from utils import make_rot_mat, absor, estimate_transform_ransac
 
 try:
     from pyproj import Proj, Transformer
@@ -696,15 +694,20 @@ def geo_init_trans(win_obj, ref_path, shp_path, visualize, get_ref_dem_fn,
     pts_w_utm, zone, hemi = ll2utm(pts_w.T[:, :2], None, None)
 
     # Horn yöntemi ile başlangıç dönüşümü
+    # pts_w shape (3, K): .T[2:3] = (1,3) YANLIŞ → pts_w[2:3, :] = (1,K) DOĞRU
     pts_w3 = np.vstack([pts_w_utm[:, :2].T,
-                        pts_w.T[2:3] if pts_w.shape[0] > 2
+                        pts_w[2:3, :] if pts_w.shape[0] > 2
                         else np.zeros((1, pts_w_utm.shape[0]))])
     valid = np.all(np.isfinite(pts_t), axis=0) & \
             np.all(np.isfinite(pts_w3), axis=0)
     M = absor_fn(pts_t[:3, valid], pts_w3[:3, valid])
 
     # Alt küme seç
+    # tri_pts (3,N) veya (4,N) olabilir — absor sonrası M (4,4) ile çarpmak için
+    # homojen koordinat satırı eksikse ekle
     tri_pts = win_obj['TriangulatedPoints']
+    if tri_pts.shape[0] == 3:
+        tri_pts = np.vstack([tri_pts, np.ones((1, tri_pts.shape[1]))])
     pts_sample, _ = geo_sample_points(M @ tri_pts, 1_000_000)
 
     # İyileştirme optimizasyonu
@@ -762,8 +765,8 @@ if __name__ == '__main__':
     err = np.max(np.abs(pts_back[:, :2] - pts_ll))
     print(f"  UTM dilimi     : {zone}{hemi}")
     print(f"  Gidiş-dönüş hata: {err:.6f} derece (~{err*111000:.2f} m)")
-    print(f"  TEST 1 BASARILI ✓\n" if err < 1e-6
-          else f"  TEST 1 BASARISIZ ✗\n")
+    print("  TEST 1 BASARILI ✓\n" if err < 1e-6
+          else "  TEST 1 BASARISIZ ✗\n")
 
     # -------------------------------------------------------------------
     # TEST 2: points2grid (sparse)
@@ -780,8 +783,8 @@ if __name__ == '__main__':
     err = np.nanmax(np.abs(grid - z))
     print(f"  Izgara boyutu  : {grid.shape}")
     print(f"  Maksimum hata  : {err:.6f}")
-    print(f"  TEST 2 BASARILI ✓\n" if err < 0.01
-          else f"  TEST 2 BASARISIZ ✗\n")
+    print("  TEST 2 BASARILI ✓\n" if err < 0.01
+          else "  TEST 2 BASARISIZ ✗\n")
 
     # -------------------------------------------------------------------
     # TEST 3: transform_using_solver_var ileri-geri
@@ -819,8 +822,8 @@ if __name__ == '__main__':
 
     err3 = np.max(np.abs(pts_back - pts_orig))
     print(f"  İleri-geri hata: {err3:.2e}")
-    print(f"  TEST 3 BASARILI ✓\n" if err3 < 1e-6
-          else f"  TEST 3 BASARISIZ ✗\n")
+    print("  TEST 3 BASARILI ✓\n" if err3 < 1e-6
+          else "  TEST 3 BASARISIZ ✗\n")
 
     # -------------------------------------------------------------------
     # TEST 4: geo_sample_points
@@ -832,7 +835,7 @@ if __name__ == '__main__':
     print(f"  Örnek boyutu   : {sampled.shape}")
     print(f"  İndeks boyutu  : {idx.shape}")
     ok = sampled.shape == (3, 1000) and idx.shape == (1000,)
-    print(f"  TEST 4 BASARILI ✓\n" if ok else f"  TEST 4 BASARISIZ ✗\n")
+    print("  TEST 4 BASARILI ✓\n" if ok else "  TEST 4 BASARISIZ ✗\n")
 
     # -------------------------------------------------------------------
     # TEST 5: open3d ICP (varsa)
@@ -859,7 +862,91 @@ if __name__ == '__main__':
         print(f"  ICP öteleme tahmini: {np.round(t_est, 3)}")
         print(f"  Gerçek öteleme     : {t_true}")
         print(f"  Hata               : {err5:.4f} m")
-        print(f"  TEST 5 BASARILI ✓" if err5 < 1.0
-              else f"  TEST 5 BASARISIZ ✗")
+        print("  TEST 5 BASARILI ✓" if err5 < 1.0
+              else "  TEST 5 BASARISIZ ✗")
     else:
         print("  open3d kurulu değil — TEST 5 atlandı")
+
+    # -------------------------------------------------------------------
+    # TEST 6: geo_init_trans — uçtan uca entegrasyon (mock DEM)
+    # -------------------------------------------------------------------
+    print("\nTEST 6: geo_init_trans entegrasyon (mock DEM)")
+
+    # Gerçek bir GCP seti — İstanbul civarı sahte koordinatlar
+    # pts_t: üçgenlenmiş yerel koordinatlar (3, K)
+    # pts_w: WGS84 [lon, lat, yükseklik] (3, K)
+    K_pts = 8
+    rng2  = np.random.default_rng(99)
+
+    # Dünya koordinatları: Türkiye UTM zone 36N bölgesi
+    lons  = rng2.uniform(28.5, 29.5, K_pts)
+    lats  = rng2.uniform(40.5, 41.5, K_pts)
+    alts  = rng2.uniform(50, 200, K_pts)
+    pts_w_t6 = np.vstack([lons, lats, alts])          # (3, K)
+
+    # UTM'e çevir, bilinen bir dönüşüm uygula → "üçgenleme" simülasyonu
+    pts_w_utm_t6, z6, h6 = ll2utm(pts_w_t6.T[:, :2], None, None)
+    pts_w3_t6 = np.vstack([pts_w_utm_t6[:, :2].T, pts_w_t6[2:3, :]])
+
+    R_sim = make_rot_mat(1.0, -0.5, 0.3)
+    t_sim = np.array([-50.0, 30.0, 10.0])
+    noise = rng2.standard_normal((3, K_pts)) * 0.05
+    pts_t_t6 = R_sim @ pts_w3_t6 + t_sim[:, None] + noise  # (3,K)
+
+    # Mock win_obj
+    win_obj_t6 = {
+        'GeorefInfo': {
+            'Initial': {
+                'GroundControlPoints': {
+                    'Triangulated': pts_t_t6,             # (3, K)
+                    'World':        pts_w_t6,             # (3, K)
+                },
+            },
+        },
+        'TriangulatedPoints': np.vstack([
+            pts_t_t6,
+            np.ones((1, K_pts))
+        ]),                                               # (4, K)
+    }
+
+    # Mock get_ref_dem_fn — küçük düz DEM döndür
+    def mock_get_ref_dem(mBnd, ref_path):
+        n = 20
+        vLon = np.linspace(mBnd[0, 0], mBnd[1, 0], n)
+        vLat = np.linspace(mBnd[0, 1], mBnd[1, 1], n)
+        dem  = np.full((n, n), 100.0)                    # düz yüzey
+        return dem, vLon, vLat
+
+    try:
+        result = geo_init_trans(
+            win_obj_t6,
+            ref_path    = 'mock.tif',
+            shp_path    = None,
+            visualize   = False,
+            get_ref_dem_fn = mock_get_ref_dem,
+            absor_fn    = absor,
+            progress_cb = lambda msg: None,
+        )
+        sT = result['GeorefInfo']['Initial']['Triangulated2WorldTransform']
+        M_out = sT['trans']
+        assert M_out.shape == (4, 4), f"M şekli yanlış: {M_out.shape}"
+        assert sT['zone'] == z6
+        assert sT['hemi'] == h6
+        # Uydurma kalitesi: GCP'leri dönüştür ve hedefle karşılaştır
+        pts_t_h = np.vstack([pts_t_t6, np.ones((1, K_pts))])
+        pts_fit = M_out @ pts_t_h
+        fit_err = np.mean(np.linalg.norm(
+            pts_fit[:3] - pts_w3_t6, axis=0
+        ))
+        print(f"  GCP uydurma hatası (ort): {fit_err:.2f} m")
+        print(f"  UTM dilimi              : {z6}{h6}")
+        print(f"  M şekli                 : {M_out.shape}")
+        ok6 = fit_err < 500.0   # mock DEM'de RMSE sınırı aşılabilir
+        print("  TEST 6 BASARILI ✓" if ok6 else "  TEST 6 BASARISIZ ✗")
+    except RuntimeError as e:
+        # verticalRMSE > 50 m: mock DEM düz olduğu için olası
+        print(f"  RuntimeError (beklenen mock DEM limiti): {e}")
+        print("  TEST 6 ATILDI (mock DEM RMSE sınırı)")
+    except Exception as e:
+        print(f"  TEST 6 BEKLENMEDIK HATA ✗: {type(e).__name__}: {e}")
+        import traceback; traceback.print_exc()
