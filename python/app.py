@@ -532,35 +532,52 @@ def _canvas_gcp_last_click(img, tiff_scale: float, key: str):
 def _match_gcp_to_triangulated(rx: float, ry: float,
                                 disp_l: dict, tri_pts) -> tuple[list, float]:
     """
-    Rektifiye sol görüntüde tıklanan (rx,ry) pikseline en yakın
-    disp_l["ImagePoints"] sütununu bulur ve karşılık gelen
-    TriangulatedPoints sütununu döndürür.
+    Rektifiye sol görüntüde tıklanan (rx,ry) pikseline karşılık gelen
+    TriangulatedPoints sütununu bulur.
 
-    ÖNEMLİ VARSAYIM: TriangulatedPoints[:, i] her zaman ImagePoints[:, i]'ye
-    karşılık gelir. Bu, pipeline_runner.run_extract'ta triangulate(ip_l,
-    ip_r, ...) çağrısının nokta sırasını koruması sayesinde geçerlidir;
-    K/P matrisleri yoksa zaten TriangulatedPoints = ImagePoints fallback'i
-    kullanılıyor (bu durumda da sıra birebir aynı).
+    NEDEN disp_l["ImagePoints"] ile DOĞRUDAN eşleştirilmez:
+    ext_disparity._compute_image_points, ImagePoints'i H^-1 ile ORİJİNAL
+    Hexagon görüntü uzayına geri taşır; yani RectImage piksel uzayında
+    değildir. Bunun yerine şu zincir kullanılır:
 
-    Döndürür: (tri_xyz [x,y,z listesi], eşleşme_mesafesi_px)
+      TriangulatedPoints[:, i]  <->  ImagePoints[:, i]  (aynı sıra,
+      run_extract filtreleme yapmaz)  <->  Disparity haritasındaki i'inci
+      GEÇERLİ (NaN olmayan) piksel (ravel sırasıyla).
+
+    Tıklanan rektifiye piksel, Disparity ızgarasına ölçeklenir, en yakın
+    geçerli disparite pikseli bulunur ve onun geçerli-piksel sırası
+    TriangulatedPoints sütun indeksi olur.
+
+    Döndürür: (tri_xyz [x,y,z], eşleşme_mesafesi — rektifiye piksel cinsinden)
     """
     import numpy as np
 
-    ip = disp_l.get("ImagePoints") if disp_l else None
-    tp = np.asarray(tri_pts) if tri_pts is not None else None
+    disp = disp_l.get("Disparity") if disp_l else None
+    rect = disp_l.get("RectImage") if disp_l else None
+    tp   = np.asarray(tri_pts) if tri_pts is not None else None
 
-    if ip is None or tp is None or tp.shape[1] == 0:
-        # Eşleşecek veri yok — piksel koordinatını placeholder olarak kullan.
-        # Bu GCP georef optimizasyonuna gerçek 3B nokta olarak giremez;
-        # kullanıcı bunu tabloda match_dist=inf üzerinden görecek.
+    if disp is None or rect is None or tp is None or tp.shape[1] == 0:
         return [rx, ry, 0.0], float("inf")
 
-    ip = np.asarray(ip)
-    n  = min(ip.shape[1], tp.shape[1])
-    dx = ip[0, :n] - rx
-    dy = ip[1, :n] - ry
-    idx  = int(np.argmin(dx**2 + dy**2))
-    dist = float(np.sqrt(dx[idx]**2 + dy[idx]**2))
+    disp = np.asarray(disp)
+    h_d, w_d = disp.shape[:2]
+    h_f, w_f = np.asarray(rect).shape[:2]
+    valid_flat = np.flatnonzero(~np.isnan(disp.ravel()))
+
+    # Sütun sayısı tutmuyorsa sıra varsayımı geçersiz — eşleştirme yapma.
+    if valid_flat.size != tp.shape[1]:
+        return [rx, ry, 0.0], float("inf")
+
+    # Rektifiye piksel -> disparite ızgarası
+    sy, sx = h_f / h_d, w_f / w_d
+    cr, cc = ry / sy, rx / sx
+    rows = valid_flat // w_d
+    cols = valid_flat %  w_d
+    d2   = (rows - cr) ** 2 + (cols - cc) ** 2
+    idx  = int(np.argmin(d2))
+    # Mesafeyi rektifiye piksel birimine çevir
+    dist = float(np.sqrt(((rows[idx] - cr) * sy) ** 2
+                         + ((cols[idx] - cc) * sx) ** 2))
 
     col = tp[:, idx]
     xyz = col[:3].tolist() if col.shape[0] >= 3 else (col.tolist() + [0.0])
