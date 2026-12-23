@@ -17,7 +17,6 @@ Kullanım:
 import numpy as np
 import rasterio
 import sys
-import os
 from pathlib import Path
 
 # Modül yollarını ekle
@@ -141,7 +140,7 @@ def run_stitch_test(pair_info, tif_dir, output_dir):
 
     print(f"\n  Sol yarı köşeleri  : {corners_a.tolist()}")
     print(f"  Sağ yarı köşeleri  : {corners_b.tolist()}")
-    print(f"\n  ORB eşleştirmesi başlıyor...")
+    print("\n  ORB eşleştirmesi başlıyor...")
 
     def progress(step, total, msg):
         print(f"  [{step}/{total}] {msg}")
@@ -161,7 +160,7 @@ def run_stitch_test(pair_info, tif_dir, output_dir):
         img = data['Image']
         T   = data['Transform']
 
-        print(f"\n  ✓ Birleştirme başarılı!")
+        print("\n  ✓ Birleştirme başarılı!")
         print(f"  Çıktı dosyası    : {out_path}")
         print(f"  Görüntü boyutu   : {img.shape[1]} x {img.shape[0]} piksel")
         print(f"  Dönüşüm matrisi  :\n{np.round(T, 4)}")
@@ -209,11 +208,11 @@ def main():
 
     all_ok = all(ok for _, ok in results)
     if all_ok:
-        print(f"\nTüm stitch testleri geçti!")
+        print("\nTüm stitch testleri geçti!")
         print(f"Çıktı .npz dosyaları {tif_dir} klasöründe.")
-        print(f"\nSıradaki adım: extract (DEM çıkarma) aşaması")
+        print("\nSıradaki adım: extract (DEM çıkarma) aşaması")
     else:
-        print(f"\nBazı testler başarısız. Hata mesajlarını inceleyiniz.")
+        print("\nBazı testler başarısız. Hata mesajlarını inceleyiniz.")
 
 
 if __name__ == '__main__':

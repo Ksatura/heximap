@@ -24,13 +24,11 @@ import numpy as np
 import cv2
 import rasterio
 from pathlib import Path
-from scipy.interpolate import RegularGridInterpolator
 
 # Dahili modüller
-import sys, os
+import sys
 sys.path.insert(0, str(Path(__file__).parent.parent / 'shared'))
 from estimate_transform_ransac import estimate_transform_ransac
-from grid2grid import grid2grid
 
 
 # ===========================================================================
@@ -473,8 +471,8 @@ if __name__ == '__main__':
        len(kp1) > 0 and len(kp2) > 0:
         matches = matcher.match(desc1, desc2)
         print(f"  Tespit edilen eşleşme sayısı : {len(matches)}")
-        print(f"  TEST 1 BASARILI ✓\n" if len(matches) > 10
-              else f"  TEST 1 BASARISIZ ✗\n")
+        print("  TEST 1 BASARILI ✓\n" if len(matches) > 10
+              else "  TEST 1 BASARISIZ ✗\n")
     else:
         print("  Özellik tespit edilemedi — görüntü sentetik olduğu için")
         print("  normal, gerçek görüntüde çalışır.\n")
@@ -512,8 +510,8 @@ if __name__ == '__main__':
     print(f"  Tahmin edilen     : tx={tx_est:.2f}, ty={ty_est:.2f}")
     print(f"  Hata              : Δx={err_x:.2f}, Δy={err_y:.2f} piksel")
     print(f"  İnlier sayısı     : {inliers.sum()}/{n}")
-    print(f"  TEST 2 BASARILI ✓\n" if err_x < 3 and err_y < 3
-          else f"  TEST 2 BASARISIZ ✗\n")
+    print("  TEST 2 BASARILI ✓\n" if err_x < 3 and err_y < 3
+          else "  TEST 2 BASARISIZ ✗\n")
 
     # -------------------------------------------------------------------
     # TEST 3: Görüntü birleştirme (warp)
@@ -547,7 +545,7 @@ if __name__ == '__main__':
     non_zero = np.count_nonzero(canvas)
     print(f"  Tuval boyutu      : {canvas.shape}")
     print(f"  Dolu piksel sayısı: {non_zero}")
-    print(f"  TEST 3 BASARILI ✓" if non_zero > 0
-          else f"  TEST 3 BASARISIZ ✗")
+    print("  TEST 3 BASARILI ✓" if non_zero > 0
+          else "  TEST 3 BASARISIZ ✗")
 
     print("\nTüm testler tamamlandı.")

@@ -15,7 +15,7 @@ Bağımlılıklar:
 """
 
 import numpy as np
-from skimage.exposure import match_histograms, equalize_adapthist
+from skimage.exposure import equalize_adapthist
 from scipy.signal import wiener
 
 
@@ -184,7 +184,7 @@ if __name__ == '__main__':
     print(f"  Giriş img2 ort   : {img2.mean():.1f}  →  çıkış: {out2.mean():.4f}")
     print(f"  Çıkış boyutları  : {out1.shape}, {out2.shape}")
     print(f"  Boş piksel korundu: {out1[:10,:].mean() == 0.0}")
-    print(f"  TEST 1 BASARILI ✓\n")
+    print("  TEST 1 BASARILI ✓\n")
 
     # -------------------------------------------------------------------
     # TEST 2: Yalnızca histogram eşleştirme
@@ -198,8 +198,8 @@ if __name__ == '__main__':
     diff_after  = abs(out1b.mean() - out2b.mean()) * 255
     print(f"  Eşleştirme öncesi fark : {diff_before:.1f}")
     print(f"  Eşleştirme sonrası fark: {diff_after:.1f}")
-    print(f"  TEST 2 BASARILI ✓\n" if diff_after < diff_before
-          else f"  TEST 2 BASARISIZ ✗\n")
+    print("  TEST 2 BASARILI ✓\n" if diff_after < diff_before
+          else "  TEST 2 BASARISIZ ✗\n")
 
     # -------------------------------------------------------------------
     # TEST 3: Tüm filtreler kapalı (passthrough)
@@ -212,4 +212,4 @@ if __name__ == '__main__':
     assert np.allclose(out1c, expected1, atol=1e-6), \
         "Filtre kapalıyken görüntü değişmemeli"
     print(f"  Maksimum sapma: {np.max(np.abs(out1c - expected1)):.2e}")
-    print(f"  TEST 3 BASARILI ✓")
+    print("  TEST 3 BASARILI ✓")

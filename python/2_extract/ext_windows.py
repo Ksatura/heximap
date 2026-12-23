@@ -17,7 +17,6 @@ Bağımlılıklar:
 """
 
 import numpy as np
-from pathlib import Path
 
 
 # ===========================================================================
@@ -295,11 +294,11 @@ if __name__ == '__main__':
     pt_img = np.array([1, -1, 1.0])
     pt_wld = T @ pt_img
     print(f"  Sol-üst köşe piksel [1,-1] → dünya {pt_wld[:2].round(4)}")
-    print(f"  Beklenen yaklaşık          → [32.0, 40.0] (NE)")
+    print("  Beklenen yaklaşık          → [32.0, 40.0] (NE)")
     err = np.abs(pt_wld[:2] - np.array([32.0, 40.0]))
     print(f"  Hata                       : {err.round(4)}")
-    print(f"  TEST 1 BASARILI ✓\n" if err.max() < 1.0
-          else f"  TEST 1 BASARISIZ ✗\n")
+    print("  TEST 1 BASARILI ✓\n" if err.max() < 1.0
+          else "  TEST 1 BASARISIZ ✗\n")
 
     # -------------------------------------------------------------------
     # TEST 2: compute_windows
@@ -319,13 +318,13 @@ if __name__ == '__main__':
         roi_list, win_size_pix=4400, buffer_pix=300
     )
 
-    print(f"  ROI boyutu    : 5000x5000 piksel")
+    print("  ROI boyutu    : 5000x5000 piksel")
     print(f"  Pencere sayısı: {len(windows)}")
     for i, w in enumerate(windows):
         print(f"  Pencere {i+1}: sol={w['left'].tolist()}, "
               f"sağ={w['right'].tolist()}, bölge={w['region']}")
-    print(f"  TEST 2 BASARILI ✓\n" if len(windows) >= 1
-          else f"  TEST 2 BASARISIZ ✗\n")
+    print("  TEST 2 BASARILI ✓\n" if len(windows) >= 1
+          else "  TEST 2 BASARISIZ ✗\n")
 
     # -------------------------------------------------------------------
     # TEST 3: ext_get_roi
@@ -354,4 +353,4 @@ if __name__ == '__main__':
     print(f"  ROI=1 başarılı pencere: {len(out_l1)} (beklenen 1)")
     print(f"  ROI=2 başarılı pencere: {len(out_l2)} (beklenen 2)")
     ok = (len(out_l1) == 1 and len(out_l2) == 2)
-    print(f"  TEST 3 BASARILI ✓" if ok else f"  TEST 3 BASARISIZ ✗")
+    print("  TEST 3 BASARILI ✓" if ok else "  TEST 3 BASARISIZ ✗")

@@ -515,9 +515,9 @@ if __name__ == '__main__':
             F, (400, 400)
         )
         print(f"  stereoRectifyUncalibrated  : {'başarılı' if ret else 'başarısız'}")
-        print(f"  TEST 1 BASARILI ✓\n" if ret else f"  TEST 1 BASARISIZ ✗\n")
+        print("  TEST 1 BASARILI ✓\n" if ret else "  TEST 1 BASARISIZ ✗\n")
     else:
-        print(f"  TEST 1 BASARISIZ ✗ — yeterli inlier yok\n")
+        print("  TEST 1 BASARISIZ ✗ — yeterli inlier yok\n")
 
     # -------------------------------------------------------------------
     # TEST 2: cv2.remap
@@ -541,7 +541,7 @@ if __name__ == '__main__':
                          borderMode=cv2.BORDER_CONSTANT)
     assert remapped.shape == img.shape
     print(f"  Remap çıktı boyutu : {remapped.shape}")
-    print(f"  TEST 2 BASARILI ✓\n")
+    print("  TEST 2 BASARILI ✓\n")
 
     # -------------------------------------------------------------------
     # TEST 3: Tam ext_stereo_rect çağrısı (sentetik görüntü)
@@ -573,6 +573,6 @@ if __name__ == '__main__':
         assert 'Homography' in out_l, "'Homography' eklenmeli"
         print(f"  RectImage boyutu  : {out_l['RectImage'].shape}")
         print(f"  Homography H1     :\n{np.round(out_l['Homography'], 4)}")
-        print(f"  TEST 3 BASARILI ✓")
+        print("  TEST 3 BASARILI ✓")
     except Exception as e:
         print(f"  TEST 3 BASARISIZ ✗ — {e}")

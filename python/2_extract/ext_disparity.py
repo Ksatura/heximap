@@ -22,7 +22,6 @@ Dahili bağımlılıklar:
 import numpy as np
 import cv2
 from scipy.ndimage import binary_dilation, label
-from skimage.morphology import remove_small_objects
 
 import sys
 from pathlib import Path
@@ -376,7 +375,7 @@ if __name__ == '__main__':
     assert f1.shape == base.shape
     assert f1.max() <= 1.0
     print(f"  Filtre çıktısı boyutu : {f1.shape}, dtype: {f1.dtype}")
-    print(f"  TEST 1 BASARILI ✓\n")
+    print("  TEST 1 BASARILI ✓\n")
 
     # -------------------------------------------------------------------
     # TEST 2: StereoSGBM_create
@@ -401,8 +400,8 @@ if __name__ == '__main__':
     valid_pct = np.sum((raw > -16) & (raw < 16)) / raw.size * 100
     print(f"  Disparite haritası boyutu : {raw.shape}")
     print(f"  Geçerli piksel oranı      : %{valid_pct:.1f}")
-    print(f"  TEST 2 BASARILI ✓\n" if valid_pct > 10
-          else f"  TEST 2 BASARISIZ ✗\n")
+    print("  TEST 2 BASARILI ✓\n" if valid_pct > 10
+          else "  TEST 2 BASARISIZ ✗\n")
 
     # -------------------------------------------------------------------
     # TEST 3: Tam ext_disparity çağrısı
@@ -416,6 +415,6 @@ if __name__ == '__main__':
         print(f"  Disparite boyutu  : {disp.shape}")
         print(f"  NaN oranı         : %{nan_pct:.1f}")
         print(f"  Ölçek faktörleri  : {out_l['DisparityScale']}")
-        print(f"  TEST 3 BASARILI ✓")
+        print("  TEST 3 BASARILI ✓")
     except Exception as e:
         print(f"  TEST 3 BASARISIZ ✗ — {e}")

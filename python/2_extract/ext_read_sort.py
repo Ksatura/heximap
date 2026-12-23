@@ -225,8 +225,8 @@ if __name__ == '__main__':
     err = np.max(np.abs(result - t))
     print(f"  R * f = {np.round(result, 6)}, beklenen {t}")
     print(f"  Hata  : {err:.2e}")
-    print(f"  TEST 1 BASARILI ✓\n" if err < 1e-10
-          else f"  TEST 1 BASARISIZ ✗\n")
+    print("  TEST 1 BASARILI ✓\n" if err < 1e-10
+          else "  TEST 1 BASARISIZ ✗\n")
 
     # Paralel durum (aynı vektör)
     f2 = np.array([0.0, 0.0, 1.0])
@@ -234,8 +234,8 @@ if __name__ == '__main__':
     R2 = vec_rot_mat(f2, t2)
     err2 = np.max(np.abs(R2 @ f2 - t2))
     print(f"  Paralel durum hatası: {err2:.2e}")
-    print(f"  TEST 1b BASARILI ✓\n" if err2 < 1e-10
-          else f"  TEST 1b BASARISIZ ✗\n")
+    print("  TEST 1b BASARILI ✓\n" if err2 < 1e-10
+          else "  TEST 1b BASARISIZ ✗\n")
 
     # -------------------------------------------------------------------
     # TEST 2: ext_read_image
@@ -254,7 +254,7 @@ if __name__ == '__main__':
     assert win_obj['Image'].shape == expected_shape, \
         f"Beklenen {expected_shape}, alınan {win_obj['Image'].shape}"
     print(f"  Pencere boyutu : {win_obj['Image'].shape}, beklenen {expected_shape}")
-    print(f"  TEST 2 BASARILI ✓\n")
+    print("  TEST 2 BASARILI ✓\n")
 
     # -------------------------------------------------------------------
     # TEST 3: ext_sort_images
@@ -281,5 +281,5 @@ if __name__ == '__main__':
     print(f"  Sıralama öncesi: {files}")
     print(f"  Sıralama sonrası: {files_s}")
     correct = files_s[0] == 'img_left.npz'
-    print(f"  TEST 3 BASARILI ✓" if correct
-          else f"  TEST 3 BASARISIZ ✗")
+    print("  TEST 3 BASARILI ✓" if correct
+          else "  TEST 3 BASARISIZ ✗")

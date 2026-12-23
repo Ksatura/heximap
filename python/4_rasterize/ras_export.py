@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / 'shared'))
 sys.path.insert(0, str(Path(__file__).parent.parent / '3_georef'))
 
 from geo_optimize import (points2grid, ll2utm, utm2ll,
-                           compute_normals, geo_sample_points,
+                           geo_sample_points,
                            transform_using_solver_var)
 
 try:
@@ -742,7 +742,7 @@ if __name__ == '__main__':
 
     print(f"  NaN öncesi : {n_nan_before}")
     print(f"  NaN sonrası: {n_nan_after}")
-    print(f"  TEST 1 BASARILI ✓\n")
+    print("  TEST 1 BASARILI ✓\n")
 
     # -------------------------------------------------------------------
     # TEST 2: ras_smooth (yalnızca medyan)
@@ -761,7 +761,7 @@ if __name__ == '__main__':
     assert dem_smooth[5, 5] < 9999.0, "Medyan filtre aykırı değeri azaltmalı"
     print(f"  Aykırı değer öncesi: {dem_noisy[5,5]:.1f}")
     print(f"  Aykırı değer sonrası: {dem_smooth[5,5]:.1f}")
-    print(f"  TEST 2 BASARILI ✓\n")
+    print("  TEST 2 BASARILI ✓\n")
 
     # -------------------------------------------------------------------
     # TEST 3: ll2utm / utm2ll gidiş-dönüş (geo_optimize bağımlılığı)
@@ -774,7 +774,7 @@ if __name__ == '__main__':
     pts_back = utm2ll(pts_utm, z, h)
     err = np.max(np.abs(pts_back[:, :2] - pts_ll))
     print(f"  Gidiş-dönüş hata: {err:.2e} derece")
-    print(f"  TEST 3 BASARILI ✓\n")
+    print("  TEST 3 BASARILI ✓\n")
 
     # -------------------------------------------------------------------
     # TEST 4: ras_dem (sentetik veri ile GeoTIFF yazma)
@@ -815,4 +815,4 @@ if __name__ == '__main__':
             print(f"  GeoTIFF boyutu   : {ds.width} x {ds.height}")
             print(f"  CRS              : {ds.crs}")
             print(f"  Veri tipi        : {ds.dtypes[0]}")
-        print(f"  TEST 4 BASARILI ✓")
+        print("  TEST 4 BASARILI ✓")

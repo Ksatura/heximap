@@ -599,8 +599,8 @@ if __name__ == '__main__':
     t_norm = np.linalg.norm(t_est)
     print(f"  Tahmin edilen P2 ötelemesi normu : {t_norm:.4f}")
     print(f"  Gerçek P2 ötelemesi normu        : {np.linalg.norm(t_true):.4f}")
-    print(f"  TEST 1 BASARILI ✓\n" if t_norm > 0.01
-          else f"  TEST 1 BASARISIZ ✗\n")
+    print("  TEST 1 BASARILI ✓\n" if t_norm > 0.01
+          else "  TEST 1 BASARISIZ ✗\n")
 
     # -------------------------------------------------------------------
     # TEST 2: _bundle_adjust_core
@@ -637,8 +637,8 @@ if __name__ == '__main__':
     print(f"  Gerçek fx             : {K1[0,0]:.1f}")
     print(f"  Final maliyet         : {cost:.4f}")
     print(f"  Ortalama reprojection : {error.mean():.4f} piksel")
-    print(f"  TEST 2 BASARILI ✓\n" if cost < 1e6
-          else f"  TEST 2 BASARISIZ ✗\n")
+    print("  TEST 2 BASARILI ✓\n" if cost < 1e6
+          else "  TEST 2 BASARISIZ ✗\n")
 
     # -------------------------------------------------------------------
     # TEST 3: _params_to_matrices gidiş-dönüş
@@ -663,5 +663,5 @@ if __name__ == '__main__':
     err_t = np.max(np.abs(P2_back[:,3] - P2_test[:,3]))
     print(f"  Rotasyon hatası : {err_R:.2e}")
     print(f"  Öteleme hatası  : {err_t:.2e}")
-    print(f"  TEST 3 BASARILI ✓" if err_R < 1e-6 and err_t < 1e-6
-          else f"  TEST 3 BASARISIZ ✗")
+    print("  TEST 3 BASARILI ✓" if err_R < 1e-6 and err_t < 1e-6
+          else "  TEST 3 BASARISIZ ✗")
