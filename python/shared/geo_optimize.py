@@ -438,16 +438,18 @@ def align_dem(pts, dem_ref, mask, vX, vY):
     ])
     n_ref = compute_normals(mX, mY, dem_ref, interp=True)
     n_ref = n_ref[valid_r.ravel()]
-    valid = np.all(np.isfinite(n_ref), axis=1)
-    pts_ref = pts_ref[valid]
+    valid_ref = np.all(np.isfinite(n_ref), axis=1)
+    pts_ref = pts_ref[valid_ref]
+    n_ref = n_ref[valid_ref]
 
     # open3d ICP
     pcd_moving = o3d.geometry.PointCloud()
     pcd_moving.points = o3d.utility.Vector3dVector(pts_moving)
-    pcd_moving.normals = o3d.utility.Vector3dVector(n_moving[valid])
+    pcd_moving.normals = o3d.utility.Vector3dVector(n_moving)
 
     pcd_ref = o3d.geometry.PointCloud()
     pcd_ref.points = o3d.utility.Vector3dVector(pts_ref)
+    pcd_ref.normals = o3d.utility.Vector3dVector(n_ref)  # PointToPlane için zorunlu
 
     result = o3d.pipelines.registration.registration_icp(
         pcd_moving, pcd_ref,
