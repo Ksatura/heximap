@@ -87,12 +87,28 @@ Stereo görüntü çiftinden disparity haritası ve ham nokta bulutu üretir:
 
 ### Adım 3 — Georef
 Ham nokta bulutunu coğrafi koordinat sistemine dönüştürür:
-- Referans DEM ile ilk dönüşüm tahmini
-- Bundle adjustment optimizasyonu
+- Yer kontrol noktaları (GCP) ile ilk dönüşüm tahmini (Horn 1987 + RANSAC)
+- Referans DEM ile optimizasyon
 - UTM projeksiyon
 
-**Giriş:** Disparity çıktısı + referans DEM (`.tif`) + UTM dilimi  
+**Giriş:** Extract çıktısı + en az 3 GCP + referans DEM (`.tif`) + UTM dilimi  
 **Çıkış:** Jeoreferanslanmış nokta bulutu
+
+#### GCP (Yer Kontrol Noktaları) akışı
+Georef, GCP olmadan anlamlı sonuç üretmez. Arayüzdeki **ADIM 2.5** paneli:
+
+1. Önce yalnızca **Extract** adımını çalıştırın (Georef/Rasterize kapalı).
+2. Panelde rektifiye sol görüntü üzerinde bir noktaya tıklayıp
+   **GCP olarak ekle**'ye basın. Tıklanan piksel, disparite haritasındaki en
+   yakın geçerli piksele eşlenir ve karşılık gelen yerel (triangulated) 3B
+   koordinat otomatik alınır. Tablodaki **eşleşme (px)** sütunu bu eşleşmenin
+   uzaklığıdır; büyükse (>5 px) o nokta güvenilmezdir.
+3. Tabloya o noktanın WGS84 `lon / lat / alt` (m) değerlerini girin.
+   En az 3 nokta gerekir; yoksa Georef başlatılmaz.
+4. Extract'ı kapatıp Georef (+ Rasterize) ile devam edin. GCP'ler, Extract'ı
+   yeniden çalıştırmadan önceki sonucun `win_obj`'ine eklenir.
+
+> Not: Bu akış henüz gerçek KH-9 verisiyle uçtan uca test edilmemiştir.
 
 ### Adım 4 — Rasterize
 Nokta bulutundan GeoTIFF DEM üretir:
@@ -110,6 +126,8 @@ Nokta bulutundan GeoTIFF DEM üretir:
 - **Batch stitch** — dinamik kare çifti listesi, her çift bağımsız
 - **Canvas köşe seçimi** — `streamlit-drawable-canvas` ile görüntü
   üzerinde 2 tıklama ile köşe koordinatı seçimi
+- **GCP paneli** — rektifiye görüntüden nokta seçimi, WGS84 tablosu
+  (`st.data_editor`), JSON ile içe/dışa aktarma
 - **Dosya seçici** — Zenity GUI diyaloğu, thread-safe (UI donmaz)
 - **Pipeline thread** — Queue tabanlı log/progress aktarımı
 - **GeoTIFF önizleme** — `rasterio out_shape` ile RAM dostu küçültme
@@ -144,16 +162,20 @@ python/
 ├── 2_extract/
 │   ├── ext_read_sort.py
 │   ├── ext_filter_images.py
+│   ├── ext_init_bundle.py
 │   ├── ext_stereo_rect.py
 │   ├── ext_windows.py
 │   └── ext_disparity.py
-├── 3_georef/
-│   └── ...
+├── 3_georef/               # şimdilik boş; georef kodu shared/geo_optimize.py'de
 ├── 4_rasterize/
-│   └── ...
-└── shared/
-    ├── geo_optimize.py
-    └── ...
+│   └── ras_export.py
+├── shared/
+│   ├── utils.py            # make_rot_mat, triangulate, absor, RANSAC, get_files
+│   ├── geo_optimize.py     # geo_init_trans, geo_opti_trans, ll2utm, ...
+│   ├── estimate_transform_ransac.py
+│   └── grid2grid.py
+└── tests/
+    └── integration_test_stitch.py
 ```
 
 ---
@@ -164,7 +186,16 @@ python/
   `tkinter` tabanlı alternatif gerekir.
 - `MAX_PX=6000` sınırı ~16 GB RAM sistemler için optimize edilmiştir.
   Daha az RAM varsa değeri düşürün (`pipeline_runner.py`, `run_extract`).
-- Georef adımı referans DEM gerektirir (ör. SRTM, Copernicus DEM).
+- Georef adımı referans DEM ve en az 3 GCP gerektirir (ör. SRTM,
+  Copernicus DEM).
+- GCP eşleştirmesi, `TriangulatedPoints` sütunlarının disparite haritasındaki
+  geçerli (NaN olmayan) pikselle aynı sırada olduğunu varsayar
+  (`pipeline_runner.run_extract`); sütun sayısı tutmazsa eşleştirme yapılmaz.
+- `get_ref_dem_fn` henüz bağlı değildir; referans DEM yükleyicisi
+  `pipeline_runner`'da `None` geçilir.
+- ICP hizalama için `open3d` gerekir; kurulu değilse atlanır (uyarı verir).
+- Düz arazide (dejenere fundamental matris), kar/gölge/su üzerinde stereo
+  eşleştirme başarısız olabilir (orijinal MATLAB kısıtlarından miras).
 
 ---
 

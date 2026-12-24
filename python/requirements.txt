@@ -18,6 +18,10 @@ pyproj>=3.6.0                      # UTM projeksiyon dönüşümü
 
 # ── Görselleştirme ────────────────────────────────────────────────────────
 matplotlib>=3.8.0                  # DEM önizleme
+pandas>=2.0.0                      # GCP tablosu (st.data_editor)
+
+# ── Opsiyonel ─────────────────────────────────────────────────────────────
+# open3d                           # ICP hizalama (geo_optimize); yoksa atlanır
 
 # ── Sistem bağımlılıkları (pip ile kurulmaz) ──────────────────────────────
 # zenity          → sudo apt install zenity      (dosya seçici, Linux/X11)
