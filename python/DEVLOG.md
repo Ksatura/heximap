@@ -1,0 +1,313 @@
+# DEVLOG — Heximap Python Port
+
+> **Repo:** https://github.com/Ksatura/heximap/tree/master/python  
+> **Son güncelleme:** 2026-12-25 (origin/master `dc65767` ile senkron)
+
+---
+
+## 1. Proje Genel Bakış
+
+**HEXIMAP** (HEXagon IMagery Automated Pipeline), ABD istihbarat uydusu KH-9 Hexagon'dan
+elde edilen gizliliği kaldırılmış stereo görüntülerden otomatik DEM (Sayısal Yükseklik
+Modeli) ve ortofoto üretmeye yarayan bir fotogrametri sistemidir.
+
+- **Orijinal:** MATLAB (Maurer & Rupper 2015; Maurer et al. 2019)
+- **Bu repo:** MATLAB kodunun Python 3 portu (Streamlit arayüzü dahil)
+- **Görüntü kaynağı:** USGS EarthExplorer → Declassified Data → Declass 2
+- **Desteklenen tarama:** KH-9 "Lower Resolution Mapping Camera", 7 µm tarama
+- **Koordinat sistemi:** Tüm harici girdi WGS84, yükseklik metre cinsinden
+
+### Kısıtlar (orijinal MATLAB'dan miras)
+- Düz arazi (degenerate fundamental matrix) başarısız olabilir
+- Kar, gölge, su üzerinde stereo eşleştirme boşluk bırakır
+- Otomatik jeoreferanslama bazı durumlarda manuel kontrol gerektirir
+
+---
+
+## 2. Repo Yapısı
+
+```
+python/                           # AKTİF Python portu (CI bunu test eder: python/**)
+├── app.py                        # Streamlit arayüzü (v6)
+├── pipeline_runner.py            # Adımlar arası köprü katmanı
+├── requirements.txt
+├── logo/logo.png                 # Opsiyonel
+│
+├── shared/
+│   ├── utils.py                  # make_rot_mat, rotro2eu, triangulate, absor, estimate_transform_ransac, get_files
+│   ├── estimate_transform_ransac.py  # ayrı modül (main/shared ile aynı)
+│   ├── grid2grid.py
+│   └── geo_optimize.py           # Georef: ll2utm, points2grid, normals, align_dem (ICP), optimize_dem, geo_opti_trans, geo_init_trans
+│
+├── 1_stitch/sti_stitch.py        # Görüntü yarılarını birleştirme (RANSAC)
+├── 2_extract/
+│   ├── ext_read_sort.py          # Okuma + stereo çift sıralama
+│   ├── ext_windows.py            # Pencere seçimi
+│   ├── ext_filter_images.py      # Histogram eşitleme, Wiener
+│   ├── ext_init_bundle.py        # Kamera kalibrasyonu, başlangıç bundle
+│   ├── ext_stereo_rect.py        # ORB + epipolar rektifikasyon
+│   └── ext_disparity.py          # Çok ölçekli SGBM
+├── 3_georef/                     # BOŞ (__init__.py) — georef kodu shared/geo_optimize.py içinde
+├── 4_rasterize/ras_export.py     # ras_dem, ras_ortho, ras_clean, ras_smooth, mesh_denoise
+└── tests/integration_test_stitch.py
+```
+
+> ⚠ **Çift kopya sorunu:** `main/` (orijinal MATLAB ağacı) altında da `.py` dosyaları duruyor
+> (`main/1_stitch/sti_stitch.py`, `main/2_extract/ext_*.py`, `main/4_rasterize/ras_export.py`,
+> `main/shared/{utils,grid2grid,estimate_transform_ransac,shared_utils}.py`,
+> `main/3_georef/geo_optimize.py`). Bunlar `python/` ile birebir aynı değil
+> (2026-12-25 diff: `utils.py` 248, `geo_optimize.py` 127, `ext_init_bundle.py` 41 satır fark;
+> `grid2grid.py` ve `estimate_transform_ransac.py` aynı). Düzeltmeler yalnızca `python/` tarafına
+> yapılıyor — `main/` kopyaları eskidir, **ama kökteki `integration_test_*.py` dosyaları (CI) hâlâ `main/` kopyalarını
+> import ediyor** (§6-6); bu yüzden `main/` kopyaları şimdilik silinmemeli.
+
+---
+
+## 3. Pipeline Akışı
+
+```
+[Kullanıcı]
+    │
+    ▼
+app.py (Streamlit)
+    │   stitch_pairs, extract_params, georef_params, rasterize_params
+    ▼
+pipeline_runner.py
+    ├─► run_stitch()      → .npz (Image + Transform + SpatialTrans)
+    ├─► run_extract()     → win_obj (TriangulatedPoints + GeorefInfo)
+    ├─► run_georef()      → win_obj (Triangulated2WorldTransform eklendi)
+    └─► run_rasterize()   → DEM GeoTIFF + ortofoto GeoTIFF
+```
+
+### Adım arayüzleri (pipeline_runner.py)
+
+#### run_stitch(params)
+| Parametre | Tip | Açıklama |
+|---|---|---|
+| `file_l`, `file_r` | str/Path | Sol ve sağ GeoTIFF yolları |
+| `corners_l`, `corners_r` | `[[x,y],[x,y]]` | Orijinal piksel uzayında köşe çiftleri |
+
+Çıktı output dict: `npz_files` (üretilen .npz yolları listesi)
+
+#### run_extract(params)
+| Parametre | Tip | Açıklama |
+|---|---|---|
+| `hex_files` | list[Path] | Stitch .npz çıktıları |
+| `resolution` | str | `'1/2'` \| `'1/4'` \| `'Full'` \| `'1/8'` |
+| `block_size` | int | SGBM blok boyutu (3–15, tek) |
+| `gcp_triangulated` | ndarray (3,K) | Yerel stereo koordinatlar — GCP |
+| `gcp_world` | ndarray (3,K) | WGS84 [lon,lat,alt] — GCP |
+
+Çıktı output dict: `rect_l`, `rect_r`, `disp_l`, `disp_r`, **`win_obj`**
+
+`win_obj` yapısı (geo_init_trans'ın beklediği):
+```python
+{
+  "TriangulatedPoints": ndarray,   # (3 veya 4, N)
+  "GeorefInfo": {
+    "Initial": {
+      "GroundControlPoints": {
+        "Triangulated": ndarray,   # (3, K) — yerel
+        "World":        ndarray,   # (3, K) — WGS84
+      }
+    }
+  },
+  # + disp_l'nin tüm key'leri: RectImage, Window, Disparity, ...
+}
+```
+
+#### run_georef(params)
+| Parametre | Tip | Açıklama |
+|---|---|---|
+| `win_obj` | dict | run_extract çıktısı |
+| `ref_path` | str/Path | Referans DEM (GeoTIFF, WGS84) |
+| `shp_path` | str/Path\|None | Maske shapefile (opsiyonel) |
+| `get_ref_dem_fn` | callable | `(mBnd, ref_path) → (dem, vLon, vLat)` |
+| `absor_fn` | callable | Varsayılan: `estimate_transform_ransac` |
+
+Çıktı output dict: `init_result` (win_obj + dönüşüm eklendi), `opti_result`
+
+`opti_result` yapısı:
+```python
+{
+  "win_obj": ...,
+  "zone": "36", "hemi": "N",
+  "trans": ndarray (4,4),
+  "AlignmentOutput": ..., "OptimizationOutput": ...,
+  "verticalRMSE": float,
+}
+```
+
+#### run_rasterize(params)
+| Parametre | Tip | Açıklama |
+|---|---|---|
+| `win_obj` | dict | run_georef çıktısından alınan |
+| `save_path` | str/Path | Çıktı klasörü |
+| `do_clean` | bool | DEM temizleme |
+| `do_median` | bool | Medyan filtresi |
+| `do_denoise` | bool | Denoising |
+| `export_ortho` | bool | Ortofoto dışa aktarma |
+
+---
+
+## 4. Dosya Durumları
+
+| Dosya | Durum | Notlar |
+|---|---|---|
+| `app.py` | ✅ | v6, GCP paneli |
+| `pipeline_runner.py` | ⚠ | win_obj inşası, disp unpack, absor_fn tamam; **georef çıktısını rasterize girdisine çeviren adım yok** (§6-1) |
+| `shared/utils.py` | ✅ | absor + RANSAC |
+| `shared/geo_optimize.py` | ✅ (ICP gerçek open3d ile test edilmedi) | indeksleme/boyut + `align_dem` normal düzeltmesi (`dc65767`) |
+| `2_extract/ext_disparity.py` | ✅ | değiştirilmedi |
+| `2_extract/ext_init_bundle.py` | ✅ | değiştirilmedi |
+| `1_stitch/sti_stitch.py` | ⬜ | incelenmedi; inlier oranı yalnızca `print` ediliyor (satır ~297) |
+| `4_rasterize/ras_export.py` | ⚠ | okundu: `win_obj` anahtar beklentileri §6-1'de; pipeline bunları üretmiyor |
+
+---|---|---|---|
+| `app.py` | v6 | ✅ | GCP paneli eklendi |
+| `pipeline_runner.py` | — | ✅ | win_obj inşası, disp unpack, absor_fn |
+| `shared/utils.py` | — | ✅ | absor + RANSAC eklendi |
+| `shared/geo_optimize.py` | — | ✅ | indeksleme + boyut hataları düzeltildi |
+| `2_extract/ext_disparity.py` | — | ✅ | değiştirilmedi (okundu) |
+| `2_extract/ext_init_bundle.py` | — | ✅ | değiştirilmedi (okundu) |
+| `1_stitch/stitch.py` | — | ⬜ | henüz incelenmedi |
+| `4_rasterize/rasterize.py` | — | ⬜ | henüz incelenmedi |
+
+---
+
+## 5. Çözülen Hatalar (Kronolojik)
+
+### Oturum 1 — utils.py + geo_optimize.py
+
+| # | Hata | Kök Neden | Düzeltme |
+|---|---|---|---|
+| 1 | `absor_fn` eksik | `utils.py`'de `absor` fonksiyonu yoktu | Horn 1987 kuaterniyon + RANSAC sarmalayıcı eklendi |
+| 2 | `pts_w.T[2:3]` yanlış shape | `(3,K).T[2:3]` → `(1,3)` döner, `(1,K)` bekleniyor | `pts_w[2:3, :]` olarak düzeltildi |
+| 3 | `(4,4) @ (3,N)` boyut hatası | `tri_pts` homojen satır eksikti | `tri_pts (3,N)` ise `np.vstack([tri_pts, ones])` |
+
+### Oturum 1 — pipeline_runner.py (iterasyon 1)
+
+| # | Log Hatası | Kök Neden | Düzeltme |
+|---|---|---|---|
+| 4 | `geo_init_trans() missing argument 'absor_fn'` | Çağrıda `absor_fn` geçirilmiyordu | `from shared.utils import absor, estimate_transform_ransac`; varsayılan `estimate_transform_ransac` |
+| 5 | `progress_cb` imza uyumsuzluğu | `lambda s, t, m:` vs `lambda msg:` | `lambda msg: _log(f"  {msg}")` |
+| 6 | `geo_opti_trans` çift çağrı | `geo_init_trans` zaten içinde çağırıyor | Dış çağrı kaldırıldı; `sGeo` üzerinden extract |
+
+### Oturum 1 — pipeline_runner.py (iterasyon 2)
+
+| # | Log Hatası | Kök Neden | Düzeltme |
+|---|---|---|---|
+| 7 | `'NoneType' is not subscriptable` | `win_obj` her zaman `None` geliyordu | `bundle_result` eski key; `output["win_obj"]` doğrudan |
+| 8 | Traceback gizleniyordu | `except` bloğunda sadece `str(exc)` | `traceback.format_exc()` log'a eklendi |
+
+### Oturum 1 — pipeline_runner.py + app.py (iterasyon 3)
+
+| # | Sorun | Kök Neden | Düzeltme |
+|---|---|---|---|
+| 9 | `win_obj` hala `None` | `ext_disparity` `(obj_l, obj_r)` **tuple** döndürüyor, dict değil | `disp_l, disp_r = ext_disparity(...)` unpack |
+| 10 | `GeorefInfo` / `TriangulatedPoints` yok | Hiçbir extract modülü bunları üretmiyor | `pipeline_runner.run_extract` içinde `win_obj` inşa edildi |
+| 11 | GCP verisi arayüzde yok | `georef_params`'ta alan tanımlı değildi | `app.py`'ye GCP textarea paneli + `_parse_gcp_json()` eklendi |
+| 12 | `app.py` `bundle_result` eski key | `georef_params` ve `rasterize_params` aktarım zincirleri eskiydi | Tüm aktarımlar güncellendi |
+
+---
+
+### Oturum 2 — GCP eşleştirme + align_dem (2026-12-23 / 24)
+
+| # | Sorun | Kök Neden | Düzeltme | Commit |
+|---|---|---|---|---|
+| 13 | GCP eşleştirme yanlış piksele bakıyordu | `ImagePoints` orijinal uzayda, Disparity ise geçerli-piksel indeksiyle okunuyordu | Eşleştirme Disparity geçerli-piksel indeksi üzerinden | `b01028f` |
+| 14 | `align_dem`: `n_moving[valid]` boyut uyumsuzluğu | `valid` değişkeni `n_ref` için yeniden atanıp moving normallerini indekslemek için de kullanılıyordu | `valid_ref` ayrıldı, `n_moving` doğrudan kullanılıyor | `dc65767` |
+| 15 | `align_dem`: PointToPlane ICP çalışmazdı | `pcd_ref.normals` hiç atanmıyordu | `pcd_ref.normals = n_ref` (filtrelenmiş) | `dc65767` |
+| 16 | Düzeltme yanlış dosyaya hedeflenmişti | `fix_align_dem.py` `main/3_georef/geo_optimize.py` (eski kopya) üzerinde çalışıyordu; ayrıca "n_moving[idx]" hatası zaten yoktu | Script ve `.bak` silindi; düzeltme `python/shared/geo_optimize.py`'ye yapıldı | `dc65767` |
+| — | README + requirements (pandas, open3d notu) | — | — | `edbdd5f` |
+
+> Ders: düzeltme script'i yazmak yerine doğrudan `python/` altındaki dosyaya patch uygula;
+> `main/` kopyalarına dokunma.
+
+## 6. Açık Sorunlar / Sonraki Adımlar
+
+1. - [ ] **[KRİTİK] Georef → Rasterize köprüsü eksik.** `ras_dem` şu `win_obj` anahtarlarını bekliyor ve
+   `pipeline_runner.py` bunların hiçbirini üretmiyor (grep ile doğrulandı):
+   `TriangulatedPointsGeoref` (4,N — yalnızca `ras_export.py` içinde okunuyor/test kodunda set ediliyor),
+   `RegionID`, `WindowID`. `ras_ortho` ek olarak `ReferenceLon/ReferenceLat/ReferenceDem`, `IntrinsicMatrix`,
+   `PoseMatrix`, `Image`, `Window` istiyor. `geo_init_trans` yalnızca dönüşümleri saklıyor, noktaları
+   dönüştürmüyor. MATLAB karşılığı `main/3_georef/geoApplyTrans.m` — **henüz Python'a taşınmadı.**
+   Mevcut haliyle `run_rasterize` `KeyError` verir.
+2. - [ ] **`get_ref_dem_fn` bağlanmadı:** `pipeline_runner` `params.get("get_ref_dem_fn")` → `None` geçiyor;
+   gerçek referans DEM yükleyici (MATLAB: `geoGetRefDem.m`, `readGeotiffRegion.m`) yazılmalı.
+3. - [ ] **GCP akışı gerçek veriyle uçtan uca test edilmedi** (`gcp_triangulated` / `gcp_world`).
+4. - [ ] **ICP gerçek `open3d` ile çalıştırılmadı:** `dc65767` yalnızca sözdizimi + uygulanabilirlik olarak
+   doğrulandı. `python python/shared/geo_optimize.py` TEST 5 + gerçek veri ile denenmeli.
+5. - [ ] **Pose matrisleri:** `ext_init_bundle` `IntrinsicMatrix` / `LeftPoseMatrix` / `RightPoseMatrix`
+   değerlerini pencere dict'ine yazıyor (satır ~127-129). `pipeline_runner` bunları `rect_l/rect_r`'den
+   `get` ile okuyor (satır ~469-472, fallback: `ImagePoints`); rect çıktısına taşındığı doğrulanmadı.
+6. - [ ] **[ÖNEMLİ] CI yanlış ağacı test ediyor.** Kökteki `integration_test_{shared,georef,rasterize}.py`
+   `main/3_georef` ve `main/shared` altındaki **eski** kopyaları import ediyor (`GEOREF_DIR = REPO_ROOT/"main"/"3_georef"`);
+   `ci.yml` bu kök testleri çalıştırıyor ama yalnızca `python/**` değişince tetikleniyor. Sonuç: `python/shared/geo_optimize.py`
+   ve düzeltmeleri (`dc65767` dahil) CI'da hiç test edilmiyor. `main/3_georef/geo_optimize.py` bu yüzden **silinemez**:
+   silinirse üç test dosyası `geo_optimize` import hatası verir. Plan: testleri `python/` ağacına yönlendir →
+   CI yeşil mi kontrol et → ancak sonra `main/**/*.py` kopyalarını kaldır.
+7. - [ ] **`sti_stitch.py` incelenmedi:** RANSAC inlier oranı `print` ediliyor, çıktıya yazıldığı doğrulanmadı.
+8. - [ ] **Test kapsamı:** `python/tests/` yalnızca stitch içeriyor; extract/georef/rasterize için test yok.
+9. - [ ] **Bilinen kısıtlar (README ile aynı):** GCP sütun sırası varsayımı, düz arazi/kar/gölge, `open3d` opsiyonel
+   (yoksa ICP birim matrisle atlanıyor, uyarı verir).
+
+---
+
+## 7. MATLAB → Python Referans Tablosu
+
+| Python dosyası | MATLAB karşılığı |
+|---|---|
+| `shared/utils.py::make_rot_mat` | `shared/makeRotMat.m` |
+| `shared/utils.py::rotro2eu` | `shared/fileExchange/voicebox/rotro2eu.m` |
+| `shared/utils.py::triangulate` | `shared/triangulate.m` |
+| `shared/utils.py::get_files` | `shared/getFiles.m` |
+| `shared/utils.py::absor` | `shared/absor.m` (Horn 1987) |
+| `shared/utils.py::estimate_transform_ransac` | `shared/estimateTransformRansac.m` |
+| `shared/grid2grid.py` | `shared/grid2grid.m` |
+| `shared/geo_optimize.py::geo_init_trans` | `3_georef/geoInitTrans.m` |
+| `shared/geo_optimize.py::geo_opti_trans` | `3_georef/geoOptiTrans.m` |
+| `shared/geo_optimize.py::ll2utm` | `shared/ll2utm.m` |
+| `2_extract/ext_disparity.py` | `2_extract/extDisparity.m` |
+| `2_extract/ext_filter_images.py` | `2_extract/extFilterImages.m` |
+| `2_extract/ext_read_sort.py` | `2_extract/extReadImage.m`, `extSortImages.m` |
+| `2_extract/ext_windows.py` | `2_extract/extChooseWindows.m` |
+| `1_stitch/sti_stitch.py` | `1_stitch/stiStitch.m` |
+| `4_rasterize/ras_export.py` | `4_rasterize/rasDem.m`, `rasOrtho.m`, `rasClean.m`, `rasSmooth.m` |
+| *(yok)* | `3_georef/geoApplyTrans.m`, `geoGetRefDem.m` — **henüz portlanmadı** |
+| `2_extract/ext_init_bundle.py` | `2_extract/extInitBundle.m` |
+| `2_extract/ext_stereo_rect.py` | `2_extract/extStereoRect.m` |
+
+---
+
+## 8. Bağımlılıklar
+
+Kaynak: `python/requirements.txt` (sürüm alt sınırlarıyla).
+
+```
+streamlit>=1.35.0
+streamlit-drawable-canvas>=0.9.3
+numpy>=1.26.0
+Pillow>=10.0.0
+opencv-python>=4.9.0
+scipy>=1.12.0
+scikit-image>=0.22.0
+rasterio>=1.3.9
+pyproj>=3.6.0
+matplotlib>=3.8.0
+pandas>=2.0.0
+# open3d        # opsiyonel — ICP hizalama için
+```
+
+Sistem paketleri (pip ile kurulmaz): `zenity` (Linux/X11 dosya seçici), `libgl1` (OpenCV).
+CI: Python 3.10 ve 3.11, `ruff check python/`.
+
+---
+
+## 9. Yeni Chat için Başlangıç Mesajı Şablonu
+
+```
+DEVLOG.md + [ilgili dosyalar] ekliyorum. 
+Kaldığımız yerden devam edelim.
+Açık sorun: [DEVLOG §6'dan ilgili madde]
+```
