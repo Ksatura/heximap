@@ -667,6 +667,101 @@ def geo_opti_trans(pts, ref_path, shp_path, zone, hemisphere, opt,
 
 
 # ===========================================================================
+# GEO GET REF DEM
+# MATLAB karşılığı: 3_georef/geoGetRefDem.m (+ shared/readGeotiffRegion.m)
+# ===========================================================================
+
+def geo_get_ref_dem(win, ref_path, buffer_pct=10, min_coverage=0.5):
+    """
+    Referans DEM GeoTIFF'inden (WGS84, kuzey-yukarı) sahneyi kapsayan bölgeyi okur.
+
+    MATLAB imzası:
+        [mDem, vLon, vLat] = geoGetRefDem(mWin, strRef)
+
+    geo_init_trans / geo_opti_trans içindeki `get_ref_dem_fn(bounds, ref_path)`
+    sözleşmesine uyar; run_georef'te varsayılan olarak kullanılır.
+
+    Parametreler
+    ----------
+    win          : array-like (2, 2) — [[lon_min, lat_min], [lon_max, lat_max]]
+    ref_path     : str | Path — referans DEM GeoTIFF
+    buffer_pct   : float — pencere çevresine yüzde tampon (MATLAB: 10)
+    min_coverage : float — pencerenin (tamponsuz) en az bu oranı raster ile
+                   örtüşmeli, aksi halde ValueError. Kısmi örtüşmede uyarı verilir.
+
+    Döndürür
+    -------
+    dem  : np.ndarray (len(vLat), len(vLon)), float — NaN: veri yok
+           (nodata ile  >9000 m veya <-500 m değerleri NaN yapılır)
+    vLon : np.ndarray — artan boylamlar
+    vLat : np.ndarray — azalan enlemler
+    """
+    try:
+        import rasterio
+        with warnings.catch_warnings():
+            # shared_utils shapely yoksa import sırasında uyarır; burada
+            # shapefile (polygons2grid) kullanılmıyor.
+            warnings.filterwarnings("ignore", message=".*shapely.*")
+            from shared_utils import read_geotiff_region
+    except ImportError as exc:
+        raise ImportError(f"Referans DEM okumak için rasterio gerekli: {exc}")
+
+    win = np.sort(np.asarray(win, dtype=float).reshape(2, 2), axis=0)
+
+    with rasterio.open(ref_path) as ds:
+        if ds.crs is None:
+            raise ValueError(
+                f"Referans DEM'in CRS bilgisi yok: {ref_path}. "
+                "WGS84 (EPSG:4326) olmalı.")
+        if not ds.crs.is_geographic:
+            raise ValueError(
+                f"Referans DEM coğrafi (enlem/boylam) olmalı, bulunan: "
+                f"{ds.crs.to_string()}. DEM'i EPSG:4326'ya yeniden "
+                "projekte edin (örn. gdalwarp -t_srs EPSG:4326).")
+        if ds.crs.to_epsg() != 4326:
+            warnings.warn(
+                f"Referans DEM EPSG:4326 değil ({ds.crs.to_string()}); "
+                "WGS84 kabul ediliyor.")
+        t = ds.transform
+        if abs(t.b) > 1e-12 or abs(t.d) > 1e-12 or t.e >= 0:
+            raise NotImplementedError(
+                "Yalnızca kuzey-yukarı, döndürülmemiş rasterler destekleniyor.")
+        b = ds.bounds
+
+    # Kapsama oranı (tamponsuz pencere / raster)
+    w_lon = win[1, 0] - win[0, 0]
+    w_lat = win[1, 1] - win[0, 1]
+    ov_lon = max(0.0, min(win[1, 0], b.right) - max(win[0, 0], b.left))
+    ov_lat = max(0.0, min(win[1, 1], b.top) - max(win[0, 1], b.bottom))
+    coverage = (ov_lon * ov_lat) / (w_lon * w_lat) if w_lon * w_lat > 0 else 0.0
+    if coverage <= 0.0:
+        raise ValueError(
+            "Referans DEM ile sahne örtüşmüyor. Koordinat sistemlerini ve "
+            f"dosyayı kontrol edin. Sahne: lon {win[0,0]:.4f}..{win[1,0]:.4f}, "
+            f"lat {win[0,1]:.4f}..{win[1,1]:.4f}; DEM: lon {b.left:.4f}.."
+            f"{b.right:.4f}, lat {b.bottom:.4f}..{b.top:.4f}.")
+    if coverage < min_coverage:
+        raise ValueError(
+            f"Referans DEM sahnenin yalnızca %{coverage*100:.0f}'ini "
+            f"kapsıyor (en az %{min_coverage*100:.0f} gerekli).")
+    if coverage < 1.0:
+        warnings.warn(
+            f"Referans DEM sahnenin yalnızca %{coverage*100:.0f}'ini kapsıyor; "
+            "hizalama kalitesi düşebilir.")
+
+    try:
+        dem, v_lon, v_lat = read_geotiff_region(win, ref_path, buffer_pct)
+    except Exception as exc:
+        raise RuntimeError(f"Referans DEM okunamadı: {exc}") from exc
+
+    dem = np.asarray(dem, dtype=float)
+    dem[(dem > 9000) | (dem < -500)] = np.nan
+    if not np.isfinite(dem).any():
+        raise ValueError("Referans DEM bölgesinde geçerli yükseklik değeri yok.")
+    return dem, np.asarray(v_lon), np.asarray(v_lat)
+
+
+# ===========================================================================
 # GEO INIT TRANS
 # MATLAB karşılığı: 3_georef/geoInitTrans.m
 # ===========================================================================

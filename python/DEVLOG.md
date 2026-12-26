@@ -1,7 +1,7 @@
 # DEVLOG — Heximap Python Port
 
 > **Repo:** https://github.com/Ksatura/heximap/tree/master/python  
-> **Son güncelleme:** 2026-12-26 (`f34db8d` üzerine geoApplyTrans portu)
+> **Son güncelleme:** 2026-12-26 (`3a247b3` üzerine `geo_get_ref_dem`)
 
 ---
 
@@ -157,7 +157,7 @@ pipeline_runner.py
 | `app.py` | ✅ | v6, GCP paneli |
 | `pipeline_runner.py` | ✅ (tek pencere) | `run_georef` artık `geo_apply_trans` çağırıyor → `TriangulatedPointsGeoref` üretiliyor |
 | `shared/utils.py` | ✅ | absor + RANSAC |
-| `shared/geo_optimize.py` | ✅ (ICP gerçek open3d ile test edilmedi) | + `geo_apply_trans`, `curvature_correction` (ras_export'tan taşındı), `geo_init_trans` ölçekli GCP fit |
+| `shared/geo_optimize.py` | ✅ (ICP gerçek open3d ile test edilmedi) | + `geo_apply_trans`, `geo_get_ref_dem`, `curvature_correction` (ras_export'tan taşındı), `geo_init_trans` ölçekli GCP fit |
 | `2_extract/ext_disparity.py` | ✅ | değiştirilmedi |
 | `2_extract/ext_init_bundle.py` | ✅ | değiştirilmedi |
 | `1_stitch/sti_stitch.py` | ⬜ | incelenmedi; inlier oranı yalnızca `print` ediliyor (satır ~297) |
@@ -231,6 +231,7 @@ pipeline_runner.py
 | 17 | `run_rasterize` `KeyError` verirdi | `TriangulatedPointsGeoref` hiçbir adımda üretilmiyordu | `geo_optimize.geo_apply_trans` (MATLAB `geoApplyTrans.m`) portlandı, `run_georef`'e bağlandı |
 | 18 | GCP dönüşümü ölçeksizdi, sonuç **sessizce** yanlıştı | `geo_init_trans` `absor_fn(a, b)` çağırıyordu; MATLAB `absor(...,'doScale',1)` | `do_scale=True`. Sentetik sahnede ölçeksiz: median 1,2 km yatay sapma, dikey RMSE 4,4 m (<50 eşiği, hata verilmedi); ölçekli: ~0,1 m |
 | 19 | `curvature_correction` ölçeksiz varsayılanla çalışıyordu, NaN'larda bozuluyordu | `ras_export.py` içindeki sürüm absor_fn zorunlu tutuyordu; pyproj NaN→inf | `geo_optimize.py`'ye taşındı; varsayılan ölçekli absor, sonlu olmayan noktalar NaN kalır, alt küme sabit tohumla seçilir (önce çalıştırmalar arası ~0,7 m oynuyordu) |
+| 21 | `get_ref_dem_fn` hiçbir yerde bağlı değildi (`None` geçiliyordu) | Python'da `geoGetRefDem.m` karşılığı yoktu | `geo_optimize.geo_get_ref_dem` (WGS84 CRS kontrolü, `>9000`/`<-500` → NaN, %10 tampon, kapsama kontrolü); `run_georef` varsayılanı |
 | 20 | CI testleri hiç başarısız olmuyordu | `run_test()` istisnaları yakalayıp `results`'a yazıyor, `test_*` sarmalayıcıları pytest'e yansıtmıyordu (kasıtlı kırılan testte bile `8 passed`) | `conftest.py`'ye otomatik fixture: kaydedilen başarısızlıklar pytest'i başarısız eder (sabotajla doğrulandı) |
 
 ## 6. Açık Sorunlar / Sonraki Adımlar
@@ -243,8 +244,11 @@ pipeline_runner.py
    4x4 döndürüyor → atama hatası; (c) `ReferenceLon/Lat/Dem` ve `Image`/`Window` anahtarlarını pipeline üretmiyor.
    **Çoklu pencere** (`c_r`, `ImagePoints`, `PoseMatrix`, `IntrinsicMatrix`) kodu yazıldı ve sentetik testli,
    ama `run_georef` tek pencereyle çağırıyor ve gerçek veride denenmedi.
-2. - [ ] **`get_ref_dem_fn` bağlanmadı:** `pipeline_runner` `params.get("get_ref_dem_fn")` → `None` geçiyor;
-   gerçek referans DEM yükleyici (MATLAB: `geoGetRefDem.m`, `readGeotiffRegion.m`) yazılmalı.
+2. - [x] **`get_ref_dem_fn`:** `geo_get_ref_dem` yazıldı ve `run_georef` varsayılanı yapıldı (sentetik GeoTIFF'lerle
+   test edildi; gerçek DEM ile denenmedi). Bilinen kısıtlar: yalnızca kuzey-yukarı, coğrafi (lon/lat) raster;
+   UTM DEM'ler hata verir (önce `gdalwarp -t_srs EPSG:4326`). Pencerenin <%50'si kapsanıyorsa hata, <%100 ise
+   uyarı (eşik `min_coverage`, tasarım kararı — MATLAB'da yok). **Maske (`shp_path`) hâlâ yok:** MATLAB
+   `prepareRefDem.m` `polygons2grid` ile kararsız arazi maskesi üretiyor, `geo_opti_trans` boş maske kullanıyor.
 3. - [ ] **GCP akışı gerçek veriyle uçtan uca test edilmedi** (`gcp_triangulated` / `gcp_world`).
 4. - [ ] **ICP gerçek `open3d` ile çalıştırılmadı:** `dc65767` yalnızca sözdizimi + uygulanabilirlik olarak
    doğrulandı. `python python/shared/geo_optimize.py` TEST 5 + gerçek veri ile denenmeli.
@@ -268,6 +272,15 @@ pipeline_runner.py
     geçebiliyor (bkz. #18). Yatay kontrol (örn. GCP artıkları) eklenmeli.
 12. - [ ] **`absor_fn` sözleşmesi:** `geo_init_trans` artık `absor_fn(src, dst, do_scale=True)` çağırıyor;
     özel `absor_fn`'ler `do_scale` kabul etmeli (`absor` ve `estimate_transform_ransac` ediyor).
+13. - [ ] **Tam metreye yuvarlanmış (int16) referans DEM yatay hizalamayı bozabilir.** Sentetik pürüzsüz arazide
+    aynı sahne float32 DEM ile 0,0 m, int16 DEM ile 14–20 m (max ~55 m) yatay sapma verdi; çözünürlüğü
+    0,001°→0,0003° artırmak düzeltmedi, dikey RMSE ise daha da düştü (0,97→0,37 m). Yani dikey RMSE yatay
+    doğruluğu garanti etmiyor (#11). Gerçek, engebeli arazide etkisi daha az olabilir — gerçek veride ölç.
+14. - [ ] **`shared_utils.check_input` yalnızca `.tif` uzantısını kontrol ediyor** (`.tiff`, `.TIF` değil —
+    `.lower()` var ama `.tiff` atlanıyor); UI `.tiff` dosyalarına izin veriyor. `geo_get_ref_dem` kendi CRS
+    kontrolünü yapıyor, bu hata onu etkilemiyor.
+15. - [ ] **`shapely` yok:** `shared_utils` import'unda uyarı veriyor (`geo_get_ref_dem` içinde bastırıldı);
+    `polygons2grid`/maske özelliği için `requirements.txt`'e eklenmeli.
 
 ---
 
@@ -293,7 +306,8 @@ pipeline_runner.py
 | `4_rasterize/ras_export.py` | `4_rasterize/rasDem.m`, `rasOrtho.m`, `rasClean.m`, `rasSmooth.m` |
 | `shared/geo_optimize.py::geo_apply_trans` | `3_georef/geoApplyTrans.m` |
 | `shared/geo_optimize.py::curvature_correction` | `shared/curvatureCorrection.m` |
-| *(yok)* | `3_georef/geoGetRefDem.m`, `geoOptimize.m` — **henüz portlanmadı** |
+| `shared/geo_optimize.py::geo_get_ref_dem` | `3_georef/geoGetRefDem.m` (+ `shared/readGeotiffRegion.m` → `shared_utils.read_geotiff_region`) |
+| *(yok)* | `3_georef/geoOptimize.m`, `prepareRefDem.m` (maske) — **henüz portlanmadı** |
 | `2_extract/ext_init_bundle.py` | `2_extract/extInitBundle.m` |
 | `2_extract/ext_stereo_rect.py` | `2_extract/extStereoRect.m` |
 

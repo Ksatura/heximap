@@ -558,7 +558,8 @@ def run_georef(
         hemisphere     (str)        : 'N' veya 'S' (artık kullanılmıyor; geo_init_trans türetiyor)
         visualize      (bool)       : ara sonuçları görselleştir
         opt            (dict)       : optimizasyon seçenekleri
-        get_ref_dem_fn (callable)   : referans DEM yükleme fonksiyonu — (mBnd, ref_path) → (dem, vLon, vLat)
+        get_ref_dem_fn (callable)   : referans DEM yükleyici — (mBnd, ref_path) → (dem, vLon, vLat)
+                                      Varsayılan: shared.geo_optimize.geo_get_ref_dem
         absor_fn       (callable)   : GCP hizalama fonksiyonu (opsiyonel)
                                       Varsayılan: estimate_transform_ransac
                                       Alternatif: absor  (from shared.utils)
@@ -577,6 +578,7 @@ def run_georef(
         # shared/ normal paket olduğundan doğrudan import çalışır
         from shared.geo_optimize import (  # noqa
             geo_init_trans, geo_opti_trans, geo_apply_trans,
+            geo_get_ref_dem,
         )
         # absor_fn: params'tan gelen varsa kullan, yoksa varsayılan olarak
         # RANSAC destekli estimate_transform_ransac, fallback: absor
@@ -594,7 +596,7 @@ def run_georef(
             ref_path      =params["ref_path"],
             shp_path      =params.get("shp_path"),
             visualize     =params.get("visualize", False),
-            get_ref_dem_fn=params.get("get_ref_dem_fn"),
+            get_ref_dem_fn=params.get("get_ref_dem_fn") or geo_get_ref_dem,
             absor_fn      =_default_absor_fn,
             progress_cb   =lambda msg: _log(f"  {msg}"),
         )

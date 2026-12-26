@@ -20,6 +20,7 @@ Repo yapısı varsayımı:
 """
 
 import sys
+import tempfile
 import warnings
 import traceback
 from pathlib import Path
@@ -50,6 +51,7 @@ try:
         geo_opti_trans,
         geo_init_trans,
         geo_apply_trans,
+        geo_get_ref_dem,
         curvature_correction,
         HAS_OPEN3D,
     )
@@ -988,6 +990,149 @@ def _t10_init_scale():
 
 
 # ===========================================================================
+# TEST 11 — geo_get_ref_dem (referans DEM yükleyici)
+# ===========================================================================
+def _terrain_ll(lon, lat):
+    return 1000. + 150. * np.sin(np.asarray(lon) * 40.) \
+        + 100. * np.cos(np.asarray(lat) * 45.)
+
+
+def _write_tif(path, west, north, nx, ny, res, data=None,
+               crs="EPSG:4326", nodata=-9999.0):
+    import rasterio
+    from rasterio.transform import from_origin
+    vx = west + res * (np.arange(nx) + 0.5)
+    vy = north - res * (np.arange(ny) + 0.5)
+    if data is None:
+        mx, my = np.meshgrid(vx, vy)
+        data = _terrain_ll(mx, my)
+    with rasterio.open(path, 'w', driver='GTiff', height=ny, width=nx,
+                       count=1, dtype='float32', crs=crs, nodata=nodata,
+                       transform=from_origin(west, north, res, res)) as ds:
+        ds.write(np.asarray(data, dtype='float32'), 1)
+    return path
+
+
+def test_geo_get_ref_dem():
+    section("TEST 11 · geo_get_ref_dem")
+    run_test("pencere + 10% tampon, değerler piksel merkezleriyle uyumlu",
+             _t11_region)
+    run_test("nodata ve >9000 / <-500 değerleri NaN olur", _t11_masks)
+    run_test("coğrafi olmayan CRS reddedilir", _t11_crs)
+    run_test("örtüşme yok → hata, kısmi → uyarı, az → hata", _t11_coverage)
+    run_test("geo_opti_trans gerçek GeoTIFF ile uçtan uca", _t11_end_to_end)
+
+
+_WIN_REF = np.array([[30.52, 39.82], [30.58, 39.88]])
+
+
+def _t11_region():
+    with tempfile.TemporaryDirectory() as d:
+        f = _write_tif(Path(d) / "ref.tif", 30.4, 40.0, 300, 300, 0.001)
+        dem, v_lon, v_lat = geo_get_ref_dem(_WIN_REF, f)
+    assert dem.shape == (len(v_lat), len(v_lon)), dem.shape
+    assert np.all(np.diff(v_lon) > 0) and np.all(np.diff(v_lat) < 0)
+    buf = 0.06 * 0.10
+    assert abs(v_lon[0] - (30.52 - buf)) <= 0.0011, v_lon[0]
+    assert abs(v_lon[-1] - (30.58 + buf)) <= 0.0011, v_lon[-1]
+    assert abs(v_lat[0] - (39.88 + buf)) <= 0.0011, v_lat[0]
+    assert abs(v_lat[-1] - (39.82 - buf)) <= 0.0011, v_lat[-1]
+    mx, my = np.meshgrid(v_lon, v_lat)
+    err = np.max(np.abs(dem - _terrain_ll(mx, my)))
+    assert err < 1e-2, f"DEM piksel konumlarıyla uyuşmuyor: {err:.3e}"
+    return f"{dem.shape}, err={err:.1e}"
+
+
+def _t11_masks():
+    ny = nx = 20
+    data = np.full((ny, nx), 500.)
+    data[3, 3] = -9999.0      # nodata
+    data[5, 7] = 9500.0       # >9000
+    data[9, 2] = -600.0       # <-500
+    data[12, 12] = 0.0        # deniz seviyesi: GEÇERLİ
+    with tempfile.TemporaryDirectory() as d:
+        f = _write_tif(Path(d) / "m.tif", 10.0, 50.0, nx, ny, 0.01, data=data)
+        win = np.array([[10.0, 49.8], [10.2, 50.0]])
+        dem, _, _ = geo_get_ref_dem(win, f, buffer_pct=0)
+    nan_idx = {tuple(i) for i in np.argwhere(np.isnan(dem))}
+    assert {(3, 3), (5, 7), (9, 2)} <= nan_idx, f"maskelenmeyenler var: {nan_idx}"
+    assert not np.isnan(dem[12, 12]) and dem[12, 12] == 0.0, "0 m maskelenmemeli"
+    return f"{len(nan_idx)} NaN"
+
+
+def _t11_crs():
+    with tempfile.TemporaryDirectory() as d:
+        f = _write_tif(Path(d) / "utm.tif", 600000., 4400000., 100, 100, 30.,
+                       crs="EPSG:32636")
+        try:
+            geo_get_ref_dem(_WIN_REF, f)
+        except ValueError as e:
+            assert "coğrafi" in str(e), str(e)
+            return "ValueError"
+    raise AssertionError("UTM CRS'li DEM reddedilmedi")
+
+
+def _t11_coverage():
+    with tempfile.TemporaryDirectory() as d:
+        f = _write_tif(Path(d) / "ref.tif", 30.4, 40.0, 300, 300, 0.001)
+        far = np.array([[35.0, 39.8], [35.1, 39.9]])
+        try:
+            geo_get_ref_dem(far, f)
+            raise AssertionError("örtüşmeyen pencere hata vermedi")
+        except ValueError as e:
+            assert "örtüşmüyor" in str(e), str(e)
+
+        part = np.array([[30.64, 39.82], [30.72, 39.88]])      # ~%75 örtüşme
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            geo_get_ref_dem(part, f)
+        assert any("kapsıyor" in str(c.message) for c in caught), "uyarı yok"
+
+        low = np.array([[30.64, 39.82], [30.80, 39.88]])       # ~%37 örtüşme
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                geo_get_ref_dem(low, f)
+            raise AssertionError("düşük kapsama hata vermedi")
+        except ValueError as e:
+            assert "kapsıyor" in str(e), str(e)
+    return "ok"
+
+
+def _t11_end_to_end():
+    # Zone 36N sahnesi; DEM, sahneyle aynı arazi fonksiyonundan üretilir
+    e, n = np.meshgrid(600000. + np.arange(0, 6000, 25.),
+                       4400000. + np.arange(0, 6000, 25.))
+    utm = np.column_stack([e.ravel(), n.ravel()])
+    ll = utm2ll(np.column_stack([utm, np.zeros(len(utm))]), 36, 'N')
+    z = _terrain_ll(ll[:, 0], ll[:, 1])
+    pts = np.vstack([utm.T, z, np.ones(len(z))])
+
+    opt = {'rotation': [5., 5., 5.], 'translation': [0., 0., 50.],
+           'scale': [float('nan')] * 3, 'globalScale': 0.,
+           'maxIterations': 50, 'polySurf': False}
+
+    with tempfile.TemporaryDirectory() as d:
+        lon0, lat0 = ll[:, 0].min() - 0.05, ll[:, 1].max() + 0.05
+        data = _terrain_ll(*np.meshgrid(
+            lon0 + 0.001 * (np.arange(300) + .5),
+            lat0 - 0.001 * (np.arange(300) + .5)))
+        data[100:103, 100:103] = -9999.0                 # birkaç nodata hücresi
+        f = _write_tif(Path(d) / "ref.tif", lon0, lat0, 300, 300, 0.001,
+                       data=data)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            mT, sOut = geo_opti_trans(pts, str(f), None, zone=36,
+                                      hemisphere='N', opt=opt,
+                                      get_ref_dem_fn=geo_get_ref_dem)
+    rmse = sOut['verticalRMSE']
+    assert mT.shape == (4, 4)
+    assert np.isfinite(rmse) and rmse < 5.0, f"dikey RMSE {rmse:.2f} m"
+    return f"RMSE={rmse:.2f} m"
+
+
+
+# ===========================================================================
 def main():
     print("\n" + "=" * 60)
     print("  GEOREF ENTEGRASYON TESTİ")
@@ -1004,6 +1149,7 @@ def main():
     test_geo_opti_trans()
     test_curvature_correction_scaled()
     test_geo_apply_trans()
+    test_geo_get_ref_dem()
 
     # ---------------------------------------------------------------------------
     # Özet
