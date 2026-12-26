@@ -50,3 +50,24 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if "requires_open3d" in item.keywords:
                 item.add_marker(skip_marker)
+
+
+@pytest.fixture(autouse=True)
+def _fail_on_recorded_failures(request):
+    """
+    Kök entegrasyon testleri sonuçları `run_test()` ile modül düzeyindeki
+    `results` listesine kaydeder ve istisnaları YAKALAR; bu yüzden `test_*`
+    sarmalayıcıları pytest'te hiçbir zaman başarısız olmazdı. Bu fixture,
+    her test sonrasında o testin kaydettiği başarısızlıkları pytest'e
+    yansıtır (ok=None → atlandı, ok=False → başarısız).
+    """
+    results = getattr(request.module, "results", None)
+    start = len(results) if isinstance(results, list) else 0
+    yield
+    if isinstance(results, list):
+        bad = [(n, m) for (n, ok, m) in results[start:] if ok is False]
+        if bad:
+            lines = [f"  • {n}: {str(m).splitlines()[0][:200] if m else ''}"
+                     for n, m in bad]
+            pytest.fail("run_test() başarısızlıkları:\n" + "\n".join(lines),
+                        pytrace=False)

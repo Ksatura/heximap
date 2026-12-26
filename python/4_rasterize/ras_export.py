@@ -41,89 +41,14 @@ sys.path.insert(0, str(Path(__file__).parent.parent / '3_georef'))
 
 from geo_optimize import (points2grid, ll2utm, utm2ll,
                            geo_sample_points,
-                           transform_using_solver_var)
+                           transform_using_solver_var,
+                           curvature_correction)   # noqa: F401 (geo_optimize'a taşındı)
 
 try:
     import open3d as o3d
     HAS_OPEN3D = True
 except ImportError:
     HAS_OPEN3D = False
-
-
-# ===========================================================================
-# CURVATURE CORRECTION
-# MATLAB karşılığı: shared/curvatureCorrection.m
-# ===========================================================================
-
-def curvature_correction(pts, zone, hemisphere, direction,
-                          transform_matrix=None, absor_fn=None):
-    """
-    Dünya eğriliğinden kaynaklanan dikey hataları düzeltir.
-
-    MATLAB imzası:
-        [mPtsT, mT] = curvatureCorrection(mPtsT, iZ, strH, strDir, varargin)
-
-    Parametreler
-    ----------
-    pts              : np.ndarray, shape (4, N) — homojen UTM noktaları
-    zone, hemisphere : UTM bölge bilgisi
-    direction        : 'forward' veya 'inverse'
-    transform_matrix : np.ndarray (4,4) veya None
-    absor_fn         : callable veya None — Horn dönüşümü için
-
-    Döndürür
-    -------
-    pts_out : np.ndarray, shape (4, N)
-    mT      : np.ndarray, shape (4,4)
-    """
-    from pyproj import Transformer
-
-    # UTM → WGS84 → ECEF dönüşümcüsü
-    epsg_utm = 32600 + zone if hemisphere == 'N' else 32700 + zone
-    to_ecef = Transformer.from_crs(
-        f"EPSG:{epsg_utm}", "EPSG:4978", always_xy=True
-    )
-    from_ecef = Transformer.from_crs(
-        "EPSG:4978", f"EPSG:{epsg_utm}", always_xy=True
-    )
-
-    if direction == 'forward':
-        # Küçük alt küme üzerinde dönüşüm matrisi tahmin et
-        pts_s, _ = geo_sample_points(pts, 100)
-
-        # UTM → ECEF
-        xe, ye, ze = to_ecef.transform(pts_s[0], pts_s[1], pts_s[2])
-        pts_ecef = np.vstack([xe, ye, ze, np.ones((1, pts_s.shape[1]))])
-
-        if transform_matrix is None:
-            if absor_fn is None:
-                raise ValueError("transform_matrix veya absor_fn gerekli.")
-            mT = absor_fn(pts_s[:3], pts_ecef[:3])
-        else:
-            mT = transform_matrix
-
-        # Tüm noktaları dönüştür
-        pts_t = mT @ pts
-
-        # ECEF → UTM
-        xu, yu, zu = from_ecef.transform(pts_t[0], pts_t[1], pts_t[2])
-        pts_out = np.vstack([xu, yu, zu, np.ones((1, pts.shape[1]))])
-
-    elif direction == 'inverse':
-        # UTM → ECEF
-        xe, ye, ze = to_ecef.transform(pts[0], pts[1], pts[2])
-        pts_ecef = np.vstack([xe, ye, ze, np.ones((1, pts.shape[1]))])
-
-        if transform_matrix is None:
-            raise ValueError("Ters dönüşüm için transform_matrix gerekli.")
-
-        mT = transform_matrix
-        pts_out = np.linalg.solve(mT, pts_ecef)
-
-    else:
-        raise ValueError(f"Geçersiz direction: '{direction}'")
-
-    return pts_out, mT
 
 
 # ===========================================================================

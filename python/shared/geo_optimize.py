@@ -28,6 +28,7 @@ Dahili bağımlılıklar:
   - utils.py (make_rot_mat)
 """
 
+import copy
 import numpy as np
 from scipy.optimize import minimize
 import warnings
@@ -35,7 +36,7 @@ import warnings
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / 'shared'))
-from utils import make_rot_mat, absor, estimate_transform_ransac
+from utils import make_rot_mat, absor, estimate_transform_ransac, triangulate
 
 try:
     from pyproj import Proj, Transformer
@@ -702,7 +703,9 @@ def geo_init_trans(win_obj, ref_path, shp_path, visualize, get_ref_dem_fn,
                         else np.zeros((1, pts_w_utm.shape[0]))])
     valid = np.all(np.isfinite(pts_t), axis=0) & \
             np.all(np.isfinite(pts_w3), axis=0)
-    M = absor_fn(pts_t[:3, valid], pts_w3[:3, valid])
+    # MATLAB geoInitTrans.m: absor(...,'doScale',1) — stereo model ölçeği keyfi,
+    # bu yüzden benzerlik (7-DOF) dönüşümü gerekir. absor_fn do_scale kabul etmeli.
+    M = absor_fn(pts_t[:3, valid], pts_w3[:3, valid], do_scale=True)
 
     # Alt küme seç
     # tri_pts (3,N) veya (4,N) olabilir — absor sonrası M (4,4) ile çarpmak için
@@ -741,6 +744,236 @@ def geo_init_trans(win_obj, ref_path, shp_path, visualize, get_ref_dem_fn,
     win_obj['GeorefInfo'] = sGeo
 
     return win_obj
+
+
+# ===========================================================================
+# CURVATURE CORRECTION
+# MATLAB karşılığı: shared/curvatureCorrection.m
+# (ras_export.py'den taşındı; ras_export buradan import eder)
+# ===========================================================================
+
+def curvature_correction(pts, zone, hemisphere, direction,
+                         transform_matrix=None, absor_fn=None):
+    """
+    Dünya eğriliğinden kaynaklanan dikey hataları düzeltir.
+
+    MATLAB imzası:
+        [mPtsT, mT] = curvatureCorrection(mPtsT, iZ, strH, strDir, varargin)
+
+    Parametreler
+    ----------
+    pts              : np.ndarray, shape (4, N) — homojen UTM noktaları
+    zone, hemisphere : UTM bölge bilgisi
+    direction        : 'forward' veya 'inverse'
+    transform_matrix : np.ndarray (4,4) veya None
+    absor_fn         : callable veya None. None ise ölçekli Horn
+                       (MATLAB: absor(...,'doScale',1)) kullanılır; UTM ızgara
+                       ölçeği (k0≈0.9996) rijit dönüşümle temsil edilemez.
+
+    Döndürür
+    -------
+    pts_out : np.ndarray, shape (4, N)  (sonlu olmayan noktalar NaN kalır)
+    mT      : np.ndarray, shape (4, 4)
+    """
+    from pyproj import Transformer
+
+    pts = np.asarray(pts, dtype=float)
+    finite = np.all(np.isfinite(pts[:3]), axis=0)
+
+    epsg_utm = 32600 + zone if hemisphere == 'N' else 32700 + zone
+    to_ecef = Transformer.from_crs(f"EPSG:{epsg_utm}", "EPSG:4978",
+                                   always_xy=True)
+    from_ecef = Transformer.from_crs("EPSG:4978", f"EPSG:{epsg_utm}",
+                                     always_xy=True)
+
+    pts_out = np.full((4, pts.shape[1]), np.nan)
+    pts_f = pts[:, finite]
+
+    if direction == 'forward':
+        # Deterministik alt küme: aynı girdi → aynı dönüşüm (MATLAB randperm
+        # kullanır; burada tekrarlanabilirlik için sabit tohum).
+        n_f = pts_f.shape[1]
+        sel = np.random.default_rng(0).choice(n_f, size=min(100, n_f),
+                                              replace=False)
+        pts_s = pts_f[:, sel]
+        xe, ye, ze = to_ecef.transform(pts_s[0], pts_s[1], pts_s[2])
+        pts_ecef = np.vstack([xe, ye, ze])
+
+        if transform_matrix is None:
+            if absor_fn is None:
+                def absor_fn(a, b):
+                    return absor(a, b, do_scale=True)
+            mT = absor_fn(pts_s[:3], pts_ecef)
+        else:
+            mT = transform_matrix
+
+        pts_t = mT @ pts_f
+        xu, yu, zu = from_ecef.transform(pts_t[0], pts_t[1], pts_t[2])
+        pts_out[:, finite] = np.vstack([xu, yu, zu,
+                                        np.ones(pts_f.shape[1])])
+
+    elif direction == 'inverse':
+        if transform_matrix is None:
+            raise ValueError("Ters dönüşüm için transform_matrix gerekli.")
+        mT = transform_matrix
+        xe, ye, ze = to_ecef.transform(pts_f[0], pts_f[1], pts_f[2])
+        pts_ecef = np.vstack([xe, ye, ze, np.ones(pts_f.shape[1])])
+        pts_out[:, finite] = np.linalg.solve(mT, pts_ecef)
+
+    else:
+        raise ValueError(f"Geçersiz direction: '{direction}'")
+
+    return pts_out, mT
+
+
+# ===========================================================================
+# GEO APPLY TRANS
+# MATLAB karşılığı: 3_georef/geoApplyTrans.m
+# ===========================================================================
+
+def _homogeneous(pts):
+    pts = np.asarray(pts, dtype=float)
+    if pts.shape[0] == 3:
+        pts = np.vstack([pts, np.ones((1, pts.shape[1]))])
+    return pts
+
+
+def _image_pts_h(pts):
+    """Görüntü noktaları (2,N) veya homojen (3,N) → (3,N)."""
+    pts = np.asarray(pts, dtype=float)
+    if pts.shape[0] == 2:
+        pts = np.vstack([pts, np.ones((1, pts.shape[1]))])
+    if pts.shape[0] != 3:
+        raise ValueError(f"ImagePoints (2,N) veya (3,N) olmalı: {pts.shape}")
+    return pts
+
+
+def _as_4x4(m):
+    """AlignmentOutput 3x4 (MATLAB) veya 4x4 (Python/open3d) olabilir."""
+    m = np.asarray(m, dtype=float)
+    out = np.eye(4)
+    out[:m.shape[0], :m.shape[1]] = m
+    return out
+
+
+def _window_transform(c_l, c_r, win_idx, idx, absor_fn, rng):
+    """
+    Pencere idx'in yerel koordinatlarından seçilen pencerenin (win_idx)
+    koordinat sistemine dönüşüm. MATLAB: geoApplyTrans.m / windowTransform.
+    """
+    need = ('PoseMatrix', 'IntrinsicMatrix')
+    for key in need:
+        for side, c in (('sol', c_l), ('sağ', c_r)):
+            if key not in c[win_idx]:
+                raise KeyError(
+                    f"Seçilen pencerede ({side}) '{key}' yok; çoklu pencere "
+                    "dönüşümü için gerekli.")
+
+    p1 = _image_pts_h(c_l[idx]['ImagePoints'])
+    p2 = _image_pts_h(c_r[idx]['ImagePoints'])
+    n = p1.shape[1]
+    sel = rng.choice(n, size=min(1000, n), replace=False)
+    pts_t1, _ = triangulate(
+        p1[:, sel], p2[:, sel],
+        c_l[win_idx]['PoseMatrix'], c_r[win_idx]['PoseMatrix'],
+        c_l[win_idx]['IntrinsicMatrix'], c_r[win_idx]['IntrinsicMatrix'],
+        False)
+    pts_t2 = _homogeneous(c_l[idx]['TriangulatedPoints'])[:, sel]
+    ok = np.all(np.isfinite(pts_t1[:3]), axis=0) & \
+        np.all(np.isfinite(pts_t2[:3]), axis=0)
+    return absor_fn(pts_t2[:3, ok], pts_t1[:3, ok])
+
+
+def geo_apply_trans(c_l, c_r=None, win_idx=0, progress_cb=None,
+                    absor_fn=None, seed=0):
+    """
+    Seçilen pencerenin başlangıç jeoreferanslama dönüşümlerini tüm
+    pencerelere uygular ve 'TriangulatedPointsGeoref' (4,N, UTM) üretir.
+
+    MATLAB imzası:
+        geoApplyTrans(cL, cR, iWinIdx, hW)
+
+    Parametreler
+    ----------
+    c_l, c_r    : list[dict] — sol/sağ pencere nesneleri. Tek pencere için
+                  c_r=None yeterli. Birden çok pencerede c_r ile birlikte
+                  'ImagePoints', 'PoseMatrix', 'IntrinsicMatrix' gerekir.
+    win_idx     : int — geo_init_trans'ın çalıştığı pencere
+    absor_fn    : callable (src, dst) → (4,4); None ise ölçekli absor
+
+    Pencere nesneleri yerinde güncellenir; ayrıca c_l döndürülür.
+    Bölge (RegionID) başına hata olursa uyarı verilir ve bölge atlanır
+    (MATLAB davranışı); hiçbir pencere dönüşmezse RuntimeError.
+    """
+    if absor_fn is None:
+        def absor_fn(a, b):
+            return absor(a, b, do_scale=True)
+    rng = np.random.default_rng(seed)
+
+    base = copy.deepcopy(c_l[win_idx]['GeorefInfo'])
+    init = base['Initial']
+    sT = init['Triangulated2WorldTransform']
+    m_ta = _as_4x4(init['AlignmentOutput'])
+    s_out = init['OptimizationOutput']
+    zone, hemi = sT['zone'], sT['hemi']
+
+    regions = [w.get('RegionID', 1) for w in c_l]
+    done, failed = 0, []
+
+    for reg in sorted(set(regions)):
+        if progress_cb:
+            progress_cb(f"bölge {reg} dönüştürülüyor...")
+        try:
+            win_ids = [i for i, r in enumerate(regions) if r == reg]
+            m_ti = None
+            m_tc = None
+            staged = {}
+
+            for idx in win_ids:
+                pts = _homogeneous(c_l[idx]['TriangulatedPoints'])
+
+                if idx != win_idx:
+                    if m_ti is None:
+                        if c_r is None:
+                            raise ValueError(
+                                "Birden çok pencere için c_r gerekli.")
+                        m_ti = _window_transform(c_l, c_r, win_idx, idx,
+                                                 absor_fn, rng)
+                    pts = m_ti @ pts
+
+                pts = np.asarray(sT['trans']) @ pts
+                pts = m_ta @ pts
+                pts = transform_using_solver_var(pts, s_out)
+
+                if m_tc is None:
+                    pts, m_tc = curvature_correction(
+                        pts, zone, hemi, 'forward', absor_fn=absor_fn)
+                else:
+                    pts, _ = curvature_correction(
+                        pts, zone, hemi, 'forward', transform_matrix=m_tc)
+
+                geo = copy.deepcopy(base)
+                geo['Initial']['Source'] = c_l[win_idx].get('Source')
+                geo['Initial']['WindowTransform'] = \
+                    m_ti if idx != win_idx else 'none'
+                geo['Initial']['Triangulated2WorldTransform']['curvature'] = m_tc
+                staged[idx] = (geo, pts)
+
+            # Bölgenin tüm pencereleri başarılıysa yaz (yarım bölge bırakma)
+            for idx, (geo, pts) in staged.items():
+                c_l[idx]['GeorefInfo'] = geo
+                c_l[idx]['TriangulatedPointsGeoref'] = pts
+                c_l[idx].setdefault('RegionID', reg)
+                c_l[idx].setdefault('WindowID', idx + 1)
+                done += 1
+        except Exception as exc:   # MATLAB: bölgeyi atla, devam et
+            failed.append((reg, exc))
+            warnings.warn(f"Bölge {reg} dönüşümü başarısız, atlanıyor: {exc}")
+
+    if done == 0:
+        detail = "; ".join(f"bölge {r}: {e}" for r, e in failed)
+        raise RuntimeError(f"Hiçbir pencere jeoreferanslanamadı. {detail}")
+    return c_l
 
 
 # ===========================================================================

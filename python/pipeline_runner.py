@@ -575,7 +575,9 @@ def run_georef(
 
     try:
         # shared/ normal paket olduğundan doğrudan import çalışır
-        from shared.geo_optimize import geo_init_trans, geo_opti_trans  # noqa
+        from shared.geo_optimize import (  # noqa
+            geo_init_trans, geo_opti_trans, geo_apply_trans,
+        )
         # absor_fn: params'tan gelen varsa kullan, yoksa varsayılan olarak
         # RANSAC destekli estimate_transform_ransac, fallback: absor
         from shared.utils import absor, estimate_transform_ransac  # noqa
@@ -597,7 +599,14 @@ def run_georef(
             progress_cb   =lambda msg: _log(f"  {msg}"),
         )
 
-        _prog(2, TOTAL, "Optimizasyon çalışıyor")
+        _prog(2, TOTAL, "Dönüşümler uygulanıyor")
+        # geoApplyTrans: TriangulatedPointsGeoref (UTM, eğrilik düzeltmeli)
+        # üretir; run_rasterize bu anahtarı bekler. Tek pencere akışı:
+        # çoklu pencere için sol/sağ pencere listeleri gerekir (bkz. DEVLOG).
+        geo_apply_trans(
+            [init_result], None, 0,
+            progress_cb=lambda msg: _log(f"  {msg}"),
+        )
         # geo_init_trans win_obj döndürür; optimizasyon için pts_sample + zone/hemi
         # geo_init_trans sonucu init_result = win_obj (dict)
         # pts_sample geo_init_trans içinde M @ tri_pts'den üretilir ve

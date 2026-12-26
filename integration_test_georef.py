@@ -48,12 +48,17 @@ try:
         optimize_dem,
         align_dem,
         geo_opti_trans,
+        geo_init_trans,
+        geo_apply_trans,
+        curvature_correction,
         HAS_OPEN3D,
     )
 except ImportError as e:
     print(f"[HATA] geo_optimize.py yüklenemedi: {e}")
     print("  Repo kökünü doğrulayın ve bağımlılıkları kurun.")
     sys.exit(1)
+
+from utils import absor  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Yardımcı fonksiyonlar
@@ -741,6 +746,248 @@ def _t8_output_format():
 # ===========================================================================
 # ANA ÇALIŞTIRIC
 # ===========================================================================
+# TEST 9 — curvature_correction (ölçekli Horn varsayılanı)
+# ===========================================================================
+def _utm_cloud(n=200, spread=20000., seed=11, zone=36, hemi='N'):
+    r = np.random.default_rng(seed)
+    E = 600000. + (r.random(n) - 0.5) * spread
+    N = 4400000. + (r.random(n) - 0.5) * spread
+    Z = 1000. + r.random(n) * 300
+    return np.vstack([E, N, Z, np.ones(n)]), zone, hemi
+
+
+def test_curvature_correction_scaled():
+    section("TEST 9 · curvature_correction (varsayılan: ölçekli absor)")
+    run_test("forward → inverse gidiş-dönüş < 1 mm", _t9_roundtrip)
+    run_test("varsayılan fit ölçeği UTM ızgara ölçeğine yakın", _t9_scale)
+    run_test("z düzeltmesi 20 km sahnede metre mertebesinde", _t9_dz)
+    run_test("sonlu olmayan noktalar NaN kalır", _t9_nan)
+
+
+def _t9_roundtrip():
+    pts, zone, hemi = _utm_cloud()
+    fwd, mT = curvature_correction(pts, zone, hemi, 'forward')
+    back, _ = curvature_correction(fwd, zone, hemi, 'inverse',
+                                   transform_matrix=mT)
+    err = np.max(np.abs(back[:3] - pts[:3]))
+    assert err < 1e-3, f"gidiş-dönüş hatası {err:.2e} m"
+    return f"err={err:.1e} m"
+
+
+def _t9_scale():
+    pts, zone, hemi = _utm_cloud()
+    _, mT = curvature_correction(pts, zone, hemi, 'forward')
+    scale = np.cbrt(np.linalg.det(mT[:3, :3]))
+    assert 0.998 < scale < 1.002, f"ölçek {scale:.6f} beklenen aralıkta değil"
+    assert abs(scale - 1.0) > 1e-6, "ölçek tam 1: rijit fit kullanılmış olabilir"
+    return f"scale={scale:.6f}"
+
+
+def _t9_dz():
+    pts, zone, hemi = _utm_cloud()
+    fwd, _ = curvature_correction(pts, zone, hemi, 'forward')
+    dz = fwd[2] - pts[2]
+    spread = float(np.ptp(dz))
+    assert 0.5 < spread < 60.0, f"dz yayılımı {spread:.2f} m beklenmedik"
+    return f"ptp(dz)={spread:.2f} m"
+
+
+def _t9_nan():
+    pts, zone, hemi = _utm_cloud(n=50)
+    pts[:, 3] = np.nan
+    fwd, mT = curvature_correction(pts, zone, hemi, 'forward')
+    assert np.all(np.isnan(fwd[:, 3])), "NaN nokta NaN kalmadı"
+    assert np.all(np.isfinite(np.delete(fwd, 3, axis=1))), "sonlu nokta bozuldu"
+    assert np.all(np.isfinite(mT)), "dönüşüm matrisi NaN içeriyor"
+    return "ok"
+
+
+# ===========================================================================
+# TEST 10 — geo_apply_trans
+# ===========================================================================
+def _rot(axis, deg):
+    a = np.deg2rad(deg)
+    c, s_ = np.cos(a), np.sin(a)
+    if axis == 'z':
+        return np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1.]])
+    return np.array([[c, 0, s_], [0, 1., 0], [-s_, 0, c]])      # 'y'
+
+
+def _sim(scale, R, t):
+    T = np.eye(4)
+    T[:3, :3] = scale * R
+    T[:3, 3] = t
+    return T
+
+
+def _identity_solver_output():
+    """transform_using_solver_var altında kimlik dönüşümü veren çıktı."""
+    return {
+        'scale_bounds':    np.array([[-100., -100., -100.],
+                                     [100., 100., 100.]]),
+        'rotation_center': np.zeros(3),
+        'variables_index': np.array([3, 4, 5]),
+        'variables':       np.array([0.5, 0.5, 0.5]),
+        'poly_surf':       None,
+        'direction':       'forward',
+        'verticalRMSE':    0.0,
+    }
+
+
+def _geo_info(M, align=None):
+    return {'Initial': {
+        'Triangulated2WorldTransform': {'trans': M, 'zone': 36, 'hemi': 'N'},
+        'AlignmentOutput': np.eye(4) if align is None else align,
+        'OptimizationOutput': _identity_solver_output(),
+    }}
+
+
+_M_LOCAL2UTM = _sim(2.5, _rot('z', 30.),
+                    np.array([600000., 4400000., 800.]))
+
+
+def _single_window(n=400, seed=5, align=None):
+    r = np.random.default_rng(seed)
+    loc = np.vstack([r.random(n) * 4000, r.random(n) * 4000,
+                     r.random(n) * 300, np.ones(n)])
+    return {'TriangulatedPoints': loc,
+            'GeorefInfo': _geo_info(_M_LOCAL2UTM, align)}
+
+
+def test_geo_apply_trans():
+    section("TEST 10 · geo_apply_trans")
+    run_test("tek pencere: çıktı (4,N) ve anahtarlar", _t10_single)
+    run_test("tek pencere: yatay konum UTM'ye ~yakın, z eğrilik kadar kayar",
+             _t10_geometry)
+    run_test("AlignmentOutput 3x4 ve 4x4 aynı sonucu verir", _t10_align_shapes)
+    run_test("çoklu pencere: ikinci pencere aynı yere iner", _t10_two_windows)
+    run_test("başarısız bölge atlanır, hepsi başarısızsa hata", _t10_failures)
+    run_test("geo_init_trans GCP dönüşümünü ölçekli ister", _t10_init_scale)
+
+
+def _t10_single():
+    w = _single_window()
+    out = geo_apply_trans([w], None, 0)
+    pts = w['TriangulatedPointsGeoref']
+    assert out[0] is w
+    assert pts.shape == (4, 400), pts.shape
+    assert np.all(np.isfinite(pts)), "sonlu olmayan çıktı"
+    init = w['GeorefInfo']['Initial']
+    assert init['WindowTransform'] == 'none'
+    assert init['Triangulated2WorldTransform']['curvature'].shape == (4, 4)
+    assert w['RegionID'] == 1 and w['WindowID'] == 1
+    return "ok"
+
+
+def _t10_geometry():
+    w = _single_window()
+    flat = _M_LOCAL2UTM @ w['TriangulatedPoints']
+    geo_apply_trans([w], None, 0)
+    pts = w['TriangulatedPointsGeoref']
+    dxy = np.max(np.abs(pts[:2] - flat[:2]))
+    dz_ptp = float(np.ptp(pts[2] - flat[2]))
+    assert dxy < 5.0, f"yatay kayma {dxy:.2f} m çok büyük"
+    assert 0.0 < dz_ptp < 30.0, f"z eğrilik yayılımı {dz_ptp:.2f} m"
+    return f"max|dxy|={dxy:.2f} m, ptp(dz)={dz_ptp:.2f} m"
+
+
+def _t10_align_shapes():
+    a = _single_window(align=np.eye(4))
+    b = _single_window(align=np.eye(4)[:3])
+    geo_apply_trans([a], None, 0)
+    geo_apply_trans([b], None, 0)
+    err = np.max(np.abs(a['TriangulatedPointsGeoref']
+                        - b['TriangulatedPointsGeoref']))
+    assert err < 1e-9, f"3x4 / 4x4 farkı {err:.2e}"
+    return f"err={err:.1e}"
+
+
+def _t10_two_windows():
+    r = np.random.default_rng(9)
+    n = 300
+    X = np.vstack([r.random(n) * 40 - 20, r.random(n) * 40 - 20,
+                   50 + r.random(n) * 30, np.ones(n)])           # A çerçevesi
+    K = np.array([[1000., 0, 500], [0, 1000., 0 + 500], [0, 0, 1]])
+    P1 = np.hstack([np.eye(3), np.zeros((3, 1))])
+    P2 = np.hstack([np.eye(3), np.array([[-5.], [0.], [0.]])])
+
+    def project(P):
+        x = K @ P @ X
+        return x / x[2:3]
+
+    x1, x2 = project(P1), project(P2)
+    Tb = _sim(0.8, _rot('y', 20.), np.array([7., -3., 11.]))     # B çerçevesi
+
+    geo = _geo_info(_sim(2.5, _rot('z', 30.),
+                         np.array([600000., 4400000., 800.])))
+    a_l = {'TriangulatedPoints': X, 'ImagePoints': x1, 'PoseMatrix': P1,
+           'IntrinsicMatrix': K, 'RegionID': 1, 'GeorefInfo': geo}
+    a_r = {'ImagePoints': x2, 'PoseMatrix': P2, 'IntrinsicMatrix': K}
+    b_l = {'TriangulatedPoints': Tb @ X, 'ImagePoints': x1, 'RegionID': 1}
+    b_r = {'ImagePoints': x2}
+
+    geo_apply_trans([a_l, b_l], [a_r, b_r], 0)
+    out_a = a_l['TriangulatedPointsGeoref']
+    out_b = b_l['TriangulatedPointsGeoref']
+    err = np.max(np.abs(out_a - out_b))
+    assert err < 1e-3, f"A ve B aynı noktalara inmedi: {err:.3e} m"
+    mTi = b_l['GeorefInfo']['Initial']['WindowTransform']
+    assert isinstance(mTi, np.ndarray) and mTi.shape == (4, 4)
+    inv_err = np.max(np.abs(mTi @ Tb - np.eye(4)))
+    assert inv_err < 1e-6, f"pencere dönüşümü Tb^-1 değil: {inv_err:.2e}"
+    return f"err={err:.1e} m, inv_err={inv_err:.1e}"
+
+
+def _t10_failures():
+    ok_win = _single_window()
+    bad_win = {'RegionID': 2}            # TriangulatedPoints yok → KeyError
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        geo_apply_trans([ok_win, bad_win], None, 0)
+    assert 'TriangulatedPointsGeoref' in ok_win, "başarılı bölge yazılmadı"
+    assert 'TriangulatedPointsGeoref' not in bad_win
+    assert any("Bölge 2" in str(c.message) for c in caught), "uyarı yok"
+
+    only_bad = _single_window()
+    del only_bad['TriangulatedPoints']
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            geo_apply_trans([only_bad], None, 0)
+    except RuntimeError:
+        return "ok"
+    raise AssertionError("hepsi başarısızken RuntimeError beklenirdi")
+
+
+class _StopAfterAbsor(Exception):
+    pass
+
+
+def _t10_init_scale():
+    r = np.random.default_rng(2)
+    loc = r.random((3, 6)) * 1000
+    world = np.vstack([30.5 + r.random(6) * 0.1, 39.8 + r.random(6) * 0.1,
+                       900 + r.random(6) * 50])
+    win = {'TriangulatedPoints': np.vstack([loc, np.ones((1, 6))]),
+           'GeorefInfo': {'Initial': {'GroundControlPoints': {
+               'Triangulated': loc, 'World': world}}}}
+    seen = {}
+
+    def recorder(src, dst, **kw):
+        seen.update(kw)
+        raise _StopAfterAbsor()
+
+    try:
+        geo_init_trans(win, None, None, False, None, recorder)
+    except _StopAfterAbsor:
+        pass
+    assert seen.get('do_scale') is True, \
+        f"absor_fn do_scale=True ile çağrılmadı: {seen}"
+    return "do_scale=True"
+
+
+
+# ===========================================================================
 def main():
     print("\n" + "=" * 60)
     print("  GEOREF ENTEGRASYON TESTİ")
@@ -755,6 +1002,8 @@ def main():
     test_optimize_dem()
     test_align_dem()
     test_geo_opti_trans()
+    test_curvature_correction_scaled()
+    test_geo_apply_trans()
 
     # ---------------------------------------------------------------------------
     # Özet

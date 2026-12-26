@@ -1,7 +1,7 @@
 # DEVLOG — Heximap Python Port
 
 > **Repo:** https://github.com/Ksatura/heximap/tree/master/python  
-> **Son güncelleme:** 2026-12-25 (origin/master `dc65767` ile senkron)
+> **Son güncelleme:** 2026-12-26 (`f34db8d` üzerine geoApplyTrans portu)
 
 ---
 
@@ -155,13 +155,13 @@ pipeline_runner.py
 | Dosya | Durum | Notlar |
 |---|---|---|
 | `app.py` | ✅ | v6, GCP paneli |
-| `pipeline_runner.py` | ⚠ | win_obj inşası, disp unpack, absor_fn tamam; **georef çıktısını rasterize girdisine çeviren adım yok** (§6-1) |
+| `pipeline_runner.py` | ✅ (tek pencere) | `run_georef` artık `geo_apply_trans` çağırıyor → `TriangulatedPointsGeoref` üretiliyor |
 | `shared/utils.py` | ✅ | absor + RANSAC |
-| `shared/geo_optimize.py` | ✅ (ICP gerçek open3d ile test edilmedi) | indeksleme/boyut + `align_dem` normal düzeltmesi (`dc65767`) |
+| `shared/geo_optimize.py` | ✅ (ICP gerçek open3d ile test edilmedi) | + `geo_apply_trans`, `curvature_correction` (ras_export'tan taşındı), `geo_init_trans` ölçekli GCP fit |
 | `2_extract/ext_disparity.py` | ✅ | değiştirilmedi |
 | `2_extract/ext_init_bundle.py` | ✅ | değiştirilmedi |
 | `1_stitch/sti_stitch.py` | ⬜ | incelenmedi; inlier oranı yalnızca `print` ediliyor (satır ~297) |
-| `4_rasterize/ras_export.py` | ⚠ | okundu: `win_obj` anahtar beklentileri §6-1'de; pipeline bunları üretmiyor |
+| `4_rasterize/ras_export.py` | ⚠ | `ras_dem` sentetik zincirde çalıştı; `ras_ortho` hâlâ eksik girdi bekliyor (§6-1) |
 
 ---|---|---|---|
 | `app.py` | v6 | ✅ | GCP paneli eklendi |
@@ -224,15 +224,25 @@ pipeline_runner.py
 > Ders: düzeltme script'i yazmak yerine doğrudan `python/` altındaki dosyaya patch uygula;
 > `main/` kopyalarına dokunma.
 
+### Oturum 3 — geoApplyTrans portu (2026-12-26)
+
+| # | Sorun | Kök Neden | Düzeltme |
+|---|---|---|---|
+| 17 | `run_rasterize` `KeyError` verirdi | `TriangulatedPointsGeoref` hiçbir adımda üretilmiyordu | `geo_optimize.geo_apply_trans` (MATLAB `geoApplyTrans.m`) portlandı, `run_georef`'e bağlandı |
+| 18 | GCP dönüşümü ölçeksizdi, sonuç **sessizce** yanlıştı | `geo_init_trans` `absor_fn(a, b)` çağırıyordu; MATLAB `absor(...,'doScale',1)` | `do_scale=True`. Sentetik sahnede ölçeksiz: median 1,2 km yatay sapma, dikey RMSE 4,4 m (<50 eşiği, hata verilmedi); ölçekli: ~0,1 m |
+| 19 | `curvature_correction` ölçeksiz varsayılanla çalışıyordu, NaN'larda bozuluyordu | `ras_export.py` içindeki sürüm absor_fn zorunlu tutuyordu; pyproj NaN→inf | `geo_optimize.py`'ye taşındı; varsayılan ölçekli absor, sonlu olmayan noktalar NaN kalır, alt küme sabit tohumla seçilir (önce çalıştırmalar arası ~0,7 m oynuyordu) |
+| 20 | CI testleri hiç başarısız olmuyordu | `run_test()` istisnaları yakalayıp `results`'a yazıyor, `test_*` sarmalayıcıları pytest'e yansıtmıyordu (kasıtlı kırılan testte bile `8 passed`) | `conftest.py`'ye otomatik fixture: kaydedilen başarısızlıklar pytest'i başarısız eder (sabotajla doğrulandı) |
+
 ## 6. Açık Sorunlar / Sonraki Adımlar
 
-1. - [ ] **[KRİTİK] Georef → Rasterize köprüsü eksik.** `ras_dem` şu `win_obj` anahtarlarını bekliyor ve
-   `pipeline_runner.py` bunların hiçbirini üretmiyor (grep ile doğrulandı):
-   `TriangulatedPointsGeoref` (4,N — yalnızca `ras_export.py` içinde okunuyor/test kodunda set ediliyor),
-   `RegionID`, `WindowID`. `ras_ortho` ek olarak `ReferenceLon/ReferenceLat/ReferenceDem`, `IntrinsicMatrix`,
-   `PoseMatrix`, `Image`, `Window` istiyor. `geo_init_trans` yalnızca dönüşümleri saklıyor, noktaları
-   dönüştürmüyor. MATLAB karşılığı `main/3_georef/geoApplyTrans.m` — **henüz Python'a taşınmadı.**
-   Mevcut haliyle `run_rasterize` `KeyError` verir.
+1. - [~] **Georef → Rasterize köprüsü: DEM yolu tamam, ortofoto yolu eksik.**
+   `geo_apply_trans` `TriangulatedPointsGeoref`, `RegionID`, `WindowID` üretiyor; sentetik zincir
+   (GCP → `run_georef` → `ras_dem`) çalıştı. `ras_ortho` hâlâ çalışmaz:
+   (a) `sGeo['Final']` (`OptimizationOutput`/`AlignmentOutput` listeleri) bekliyor — MATLAB `geoOptimize.m`
+   henüz portlanmadı; (b) `Initial['AlignmentOutput']`'ı 3x4 varsayıyor (`T_align[:3,:4] = ...`), Python `align_dem`
+   4x4 döndürüyor → atama hatası; (c) `ReferenceLon/Lat/Dem` ve `Image`/`Window` anahtarlarını pipeline üretmiyor.
+   **Çoklu pencere** (`c_r`, `ImagePoints`, `PoseMatrix`, `IntrinsicMatrix`) kodu yazıldı ve sentetik testli,
+   ama `run_georef` tek pencereyle çağırıyor ve gerçek veride denenmedi.
 2. - [ ] **`get_ref_dem_fn` bağlanmadı:** `pipeline_runner` `params.get("get_ref_dem_fn")` → `None` geçiyor;
    gerçek referans DEM yükleyici (MATLAB: `geoGetRefDem.m`, `readGeotiffRegion.m`) yazılmalı.
 3. - [ ] **GCP akışı gerçek veriyle uçtan uca test edilmedi** (`gcp_triangulated` / `gcp_world`).
@@ -251,6 +261,13 @@ pipeline_runner.py
 8. - [ ] **Test kapsamı:** `python/tests/` yalnızca stitch içeriyor; extract/georef/rasterize için test yok.
 9. - [ ] **Bilinen kısıtlar (README ile aynı):** GCP sütun sırası varsayımı, düz arazi/kar/gölge, `open3d` opsiyonel
    (yoksa ICP birim matrisle atlanıyor, uyarı verir).
+10. - [ ] **`ras_dem` çözünürlük kestirimi sıra varsayıyor:** ardışık noktaların farkına bakıyor (MATLAB gibi);
+    `TriangulatedPoints` raster sırasında değilse DEM 2x2 boş çıkar (sentetik rastgele sıralı girdide yaşandı).
+    MATLAB'daki "en sık ilk 3 fark" yöntemi yerine `median` kullanıyor — gerçek veride doğrulanmalı.
+11. - [ ] **`geo_init_trans` doğrulaması yalnızca dikey RMSE'ye bakıyor** (eşik 50 m). Yatay hatalar bunu
+    geçebiliyor (bkz. #18). Yatay kontrol (örn. GCP artıkları) eklenmeli.
+12. - [ ] **`absor_fn` sözleşmesi:** `geo_init_trans` artık `absor_fn(src, dst, do_scale=True)` çağırıyor;
+    özel `absor_fn`'ler `do_scale` kabul etmeli (`absor` ve `estimate_transform_ransac` ediyor).
 
 ---
 
@@ -274,7 +291,9 @@ pipeline_runner.py
 | `2_extract/ext_windows.py` | `2_extract/extChooseWindows.m` |
 | `1_stitch/sti_stitch.py` | `1_stitch/stiStitch.m` |
 | `4_rasterize/ras_export.py` | `4_rasterize/rasDem.m`, `rasOrtho.m`, `rasClean.m`, `rasSmooth.m` |
-| *(yok)* | `3_georef/geoApplyTrans.m`, `geoGetRefDem.m` — **henüz portlanmadı** |
+| `shared/geo_optimize.py::geo_apply_trans` | `3_georef/geoApplyTrans.m` |
+| `shared/geo_optimize.py::curvature_correction` | `shared/curvatureCorrection.m` |
+| *(yok)* | `3_georef/geoGetRefDem.m`, `geoOptimize.m` — **henüz portlanmadı** |
 | `2_extract/ext_init_bundle.py` | `2_extract/extInitBundle.m` |
 | `2_extract/ext_stereo_rect.py` | `2_extract/extStereoRect.m` |
 
