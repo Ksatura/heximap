@@ -23,8 +23,8 @@ import numpy as np
 # Modül keşfi
 # ---------------------------------------------------------------------------
 REPO_ROOT  = Path(__file__).resolve().parent
-SHARED_DIR = REPO_ROOT / "main" / "shared"
-GEOREF_DIR = REPO_ROOT / "main" / "3_georef"
+SHARED_DIR = REPO_ROOT / "python" / "shared"
+GEOREF_DIR = REPO_ROOT / "python" / "3_georef"
 
 for p in [SHARED_DIR, GEOREF_DIR, REPO_ROOT]:
     s = str(p)

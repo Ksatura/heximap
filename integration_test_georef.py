@@ -30,8 +30,8 @@ import numpy as np
 # Modül keşfi: repo kökünü sys.path'e ekle
 # ---------------------------------------------------------------------------
 REPO_ROOT = Path(__file__).resolve().parent
-GEOREF_DIR = REPO_ROOT / "main" / "3_georef"
-SHARED_DIR = REPO_ROOT / "main" / "shared"
+GEOREF_DIR = REPO_ROOT / "python" / "3_georef"
+SHARED_DIR = REPO_ROOT / "python" / "shared"
 
 for p in [GEOREF_DIR, SHARED_DIR, REPO_ROOT]:
     s = str(p)

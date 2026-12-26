@@ -24,8 +24,8 @@ from pathlib import Path
 
 # Modül yollarını ekle
 BASE = Path(__file__).parent
-sys.path.insert(0, str(BASE / 'main' / 'shared'))
-sys.path.insert(0, str(BASE / 'main' / '2_extract'))
+sys.path.insert(0, str(BASE / 'python' / 'shared'))
+sys.path.insert(0, str(BASE / 'python' / '2_extract'))
 
 from ext_windows      import parse_corner_gcps, compute_spatial_transform, compute_windows
 from ext_read_sort    import ext_read_image, ext_sort_images

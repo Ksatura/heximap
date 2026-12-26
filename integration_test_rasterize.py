@@ -24,9 +24,9 @@ import numpy as np
 # Modül keşfi
 # ---------------------------------------------------------------------------
 REPO_ROOT   = Path(__file__).resolve().parent
-RAS_DIR     = REPO_ROOT / "main" / "4_rasterize"
-SHARED_DIR  = REPO_ROOT / "main" / "shared"
-GEOREF_DIR  = REPO_ROOT / "main" / "3_georef"
+RAS_DIR     = REPO_ROOT / "python" / "4_rasterize"
+SHARED_DIR  = REPO_ROOT / "python" / "shared"
+GEOREF_DIR  = REPO_ROOT / "python" / "3_georef"
 
 for p in [RAS_DIR, GEOREF_DIR, SHARED_DIR, REPO_ROOT]:
     s = str(p)

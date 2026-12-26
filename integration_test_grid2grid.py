@@ -24,7 +24,7 @@ import numpy as np
 # Modül keşfi
 # ---------------------------------------------------------------------------
 REPO_ROOT  = Path(__file__).resolve().parent
-SHARED_DIR = REPO_ROOT / "main" / "shared"
+SHARED_DIR = REPO_ROOT / "python" / "shared"
 
 for p in [SHARED_DIR, REPO_ROOT]:
     s = str(p)

@@ -22,8 +22,8 @@ from pathlib import Path
 
 # Modül yollarını ekle
 BASE = Path(__file__).parent
-sys.path.insert(0, str(BASE / 'main' / 'shared'))
-sys.path.insert(0, str(BASE / 'main' / '1_stitch'))
+sys.path.insert(0, str(BASE / 'python' / 'shared'))
+sys.path.insert(0, str(BASE / 'python' / '1_stitch'))
 
 from sti_stitch import sti_stitch
 
