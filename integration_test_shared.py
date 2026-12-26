@@ -494,6 +494,143 @@ def _t6_shape():
 
 
 # ===========================================================================
+# TEST 6b — polygons2grid: doğruluk (shapely ve shapely'siz yol), shapefile
+# ===========================================================================
+def _poly_grid():
+    return np.linspace(0.0, 1.0, 101), np.linspace(1.0, 0.0, 101)
+
+
+def _expected_mask(vX, vY, rects, holes=()):
+    mx, my = np.meshgrid(vX, vY)
+    m = np.zeros(mx.shape, dtype=bool)
+    for (x0, x1, y0, y1) in rects:
+        m |= (mx > x0) & (mx < x1) & (my > y0) & (my < y1)
+    for (x0, x1, y0, y1) in holes:
+        m &= ~((mx > x0) & (mx < x1) & (my > y0) & (my < y1))
+    return m
+
+
+def _ring(x0, x1, y0, y1):
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
+
+
+def _with_shapely(flag, fn):
+    import shared_utils
+    old = shared_utils.HAS_SHAPELY
+    shared_utils.HAS_SHAPELY = flag
+    try:
+        return fn()
+    finally:
+        shared_utils.HAS_SHAPELY = old
+
+
+def test_polygons2grid_accuracy():
+    section("TEST 6b · polygons2grid doğruluğu")
+    run_test("Polygon + delik: shapely'siz yol beklenenle birebir", _t6b_hole_numpy)
+    run_test("MultiPolygon: shapely'siz yol beklenenle birebir", _t6b_multi_numpy)
+    run_test("shapely yolu shapely'siz yolla aynı sonucu verir", _t6b_agree)
+    run_test("shapefile (pyshp) → polygons2grid gidiş-dönüş", _t6b_shapefile)
+    run_test("poligon olmayan shapefile reddedilir", _t6b_not_polygon)
+
+
+def _hole_geom():
+    return {'type': 'Polygon', 'coordinates': [
+        _ring(0.105, 0.905, 0.105, 0.905),
+        _ring(0.405, 0.605, 0.405, 0.605)]}
+
+
+def _multi_geom():
+    return {'type': 'MultiPolygon', 'coordinates': [
+        [_ring(0.105, 0.305, 0.105, 0.305)],
+        [_ring(0.605, 0.905, 0.505, 0.805)]]}
+
+
+def _t6b_hole_numpy():
+    vX, vY = _poly_grid()
+    got = _with_shapely(False, lambda: polygons2grid([_hole_geom()], vX, vY))
+    exp = _expected_mask(vX, vY, [(0.105, 0.905, 0.105, 0.905)],
+                         holes=[(0.405, 0.605, 0.405, 0.605)])
+    assert np.array_equal(got, exp), f"{int((got != exp).sum())} piksel farklı"
+    return f"{int(got.sum())} True"
+
+
+def _t6b_multi_numpy():
+    vX, vY = _poly_grid()
+    got = _with_shapely(False, lambda: polygons2grid([_multi_geom()], vX, vY))
+    exp = _expected_mask(vX, vY, [(0.105, 0.305, 0.105, 0.305),
+                                  (0.605, 0.905, 0.505, 0.805)])
+    assert np.array_equal(got, exp), f"{int((got != exp).sum())} piksel farklı"
+    return f"{int(got.sum())} True"
+
+
+def _t6b_agree():
+    import shared_utils
+    if not shared_utils.HAS_SHAPELY:
+        results.append(("polygons2grid shapely", None, "atlandı — shapely yok"))
+        return "atlandı"
+    vX, vY = _poly_grid()
+    geoms = [_hole_geom(), _multi_geom()]
+    a = _with_shapely(True, lambda: polygons2grid(geoms, vX, vY))
+    b = _with_shapely(False, lambda: polygons2grid(geoms, vX, vY))
+    assert np.array_equal(a, b), f"{int((a != b).sum())} piksel farklı"
+    return f"{int(a.sum())} True"
+
+
+def _write_shp(path, polygons):
+    import shapefile
+    with shapefile.Writer(str(path)) as w:
+        w.field('id', 'N')
+        for rings in polygons:
+            w.poly(rings)
+            w.record(1)
+
+
+def _t6b_shapefile():
+    try:
+        import shapefile  # noqa: F401
+    except ImportError:
+        results.append(("polygons2grid shapefile", None, "atlandı — pyshp yok"))
+        return "atlandı"
+    import tempfile
+    vX, vY = _poly_grid()
+    # pyshp: dış halka saat yönünde, delik saat yönünün tersi
+    outer = [[0.105, 0.105], [0.105, 0.905], [0.905, 0.905],
+             [0.905, 0.105], [0.105, 0.105]]
+    hole = [[0.405, 0.405], [0.605, 0.405], [0.605, 0.605],
+            [0.405, 0.605], [0.405, 0.405]]
+    with tempfile.TemporaryDirectory() as d:
+        shp = Path(d) / "m.shp"
+        _write_shp(shp, [[outer, hole]])
+        got = polygons2grid(str(shp), vX, vY)
+    exp = _expected_mask(vX, vY, [(0.105, 0.905, 0.105, 0.905)],
+                         holes=[(0.405, 0.605, 0.405, 0.605)])
+    assert np.array_equal(got, exp), f"{int((got != exp).sum())} piksel farklı"
+    return f"{int(got.sum())} True"
+
+
+def _t6b_not_polygon():
+    try:
+        import shapefile
+    except ImportError:
+        results.append(("shapefile poligon değil", None, "atlandı — pyshp yok"))
+        return "atlandı"
+    import tempfile
+    vX, vY = _poly_grid()
+    with tempfile.TemporaryDirectory() as d:
+        shp = Path(d) / "pts.shp"
+        with shapefile.Writer(str(shp)) as w:
+            w.field('id', 'N')
+            w.point(0.5, 0.5)
+            w.record(1)
+        try:
+            polygons2grid(str(shp), vX, vY)
+        except ValueError as e:
+            assert "poligon" in str(e), str(e)
+            return "ValueError"
+    raise AssertionError("nokta shapefile reddedilmedi")
+
+
+# ===========================================================================
 # TEST 7 — shift_dem
 # ===========================================================================
 def test_shift_dem():
@@ -749,6 +886,7 @@ def main():
     test_neighbors()
     test_ps_projection()
     test_polygons2grid()
+    test_polygons2grid_accuracy()
     test_shift_dem()
     test_read_geotiff_region()
     test_check_input()

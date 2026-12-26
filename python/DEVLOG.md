@@ -1,7 +1,7 @@
 # DEVLOG — Heximap Python Port
 
 > **Repo:** https://github.com/Ksatura/heximap/tree/master/python  
-> **Son güncelleme:** 2026-12-26 (`3a247b3` üzerine `geo_get_ref_dem`)
+> **Son güncelleme:** 2026-12-26 (`7a5acd9` üzerine kararsız arazi maskesi + README/venv düzeltmesi)
 
 ---
 
@@ -157,6 +157,7 @@ pipeline_runner.py
 | `app.py` | ✅ | v6, GCP paneli |
 | `pipeline_runner.py` | ✅ (tek pencere) | `run_georef` artık `geo_apply_trans` çağırıyor → `TriangulatedPointsGeoref` üretiliyor |
 | `shared/utils.py` | ✅ | absor + RANSAC |
+| `shared/shared_utils.py` | ✅ | `polygons2grid` shapely'siz yol (Polygon/MultiPolygon/delik) + pyshp/fiona okuyucu |
 | `shared/geo_optimize.py` | ✅ (ICP gerçek open3d ile test edilmedi) | + `geo_apply_trans`, `geo_get_ref_dem`, `curvature_correction` (ras_export'tan taşındı), `geo_init_trans` ölçekli GCP fit |
 | `2_extract/ext_disparity.py` | ✅ | değiştirilmedi |
 | `2_extract/ext_init_bundle.py` | ✅ | değiştirilmedi |
@@ -232,6 +233,9 @@ pipeline_runner.py
 | 18 | GCP dönüşümü ölçeksizdi, sonuç **sessizce** yanlıştı | `geo_init_trans` `absor_fn(a, b)` çağırıyordu; MATLAB `absor(...,'doScale',1)` | `do_scale=True`. Sentetik sahnede ölçeksiz: median 1,2 km yatay sapma, dikey RMSE 4,4 m (<50 eşiği, hata verilmedi); ölçekli: ~0,1 m |
 | 19 | `curvature_correction` ölçeksiz varsayılanla çalışıyordu, NaN'larda bozuluyordu | `ras_export.py` içindeki sürüm absor_fn zorunlu tutuyordu; pyproj NaN→inf | `geo_optimize.py`'ye taşındı; varsayılan ölçekli absor, sonlu olmayan noktalar NaN kalır, alt küme sabit tohumla seçilir (önce çalıştırmalar arası ~0,7 m oynuyordu) |
 | 21 | `get_ref_dem_fn` hiçbir yerde bağlı değildi (`None` geçiliyordu) | Python'da `geoGetRefDem.m` karşılığı yoktu | `geo_optimize.geo_get_ref_dem` (WGS84 CRS kontrolü, `>9000`/`<-500` → NaN, %10 tampon, kapsama kontrolü); `run_georef` varsayılanı |
+| 22 | UI'daki `shp_path` (maske) sessizce yok sayılıyordu | `geo_opti_trans` maskeyi her zaman sıfır yapıyordu | `prepare_unstable_mask` (MATLAB `prepareRefDem.m` lM kısmı) bağlandı; DEM'in %17'si bozukken RMSE 94,0 m → 1,06 m |
+| 23 | Shapefile okuyucu sessizce boş maske döndürüyordu | `_load_shapefile` `fiona` yoksa uyarı + `[]` döndürüyordu; `fiona` requirements'ta da yoktu | pyshp (saf Python) → fiona; ikisi de yoksa `ImportError`; poligon olmayan shapefile `ValueError` |
+| 24 | shapely'siz yol yalnızca ilk halkayı kullanıyordu | MultiPolygon'da `coordinates[0]` bir halka değil poligon; delikler yok sayılıyordu | even-odd ile tüm halkalar, MultiPolygon/GeometryCollection; shapely artık yalnızca hızlandırıcı. `shapely.vectorized` (2.1+ kaldırılıyor) yerine `shapely.contains_xy` |
 | 20 | CI testleri hiç başarısız olmuyordu | `run_test()` istisnaları yakalayıp `results`'a yazıyor, `test_*` sarmalayıcıları pytest'e yansıtmıyordu (kasıtlı kırılan testte bile `8 passed`) | `conftest.py`'ye otomatik fixture: kaydedilen başarısızlıklar pytest'i başarısız eder (sabotajla doğrulandı) |
 
 ## 6. Açık Sorunlar / Sonraki Adımlar
@@ -247,8 +251,8 @@ pipeline_runner.py
 2. - [x] **`get_ref_dem_fn`:** `geo_get_ref_dem` yazıldı ve `run_georef` varsayılanı yapıldı (sentetik GeoTIFF'lerle
    test edildi; gerçek DEM ile denenmedi). Bilinen kısıtlar: yalnızca kuzey-yukarı, coğrafi (lon/lat) raster;
    UTM DEM'ler hata verir (önce `gdalwarp -t_srs EPSG:4326`). Pencerenin <%50'si kapsanıyorsa hata, <%100 ise
-   uyarı (eşik `min_coverage`, tasarım kararı — MATLAB'da yok). **Maske (`shp_path`) hâlâ yok:** MATLAB
-   `prepareRefDem.m` `polygons2grid` ile kararsız arazi maskesi üretiyor, `geo_opti_trans` boş maske kullanıyor.
+   uyarı (eşik `min_coverage`, tasarım kararı — MATLAB'da yok). **Kararsız arazi maskesi (`shp_path`)
+   artık çalışıyor** (#22–24); gerçek bir buzul/heyelan poligonu shapefile'ıyla denenmedi.
 3. - [ ] **GCP akışı gerçek veriyle uçtan uca test edilmedi** (`gcp_triangulated` / `gcp_world`).
 4. - [ ] **ICP gerçek `open3d` ile çalıştırılmadı:** `dc65767` yalnızca sözdizimi + uygulanabilirlik olarak
    doğrulandı. `python python/shared/geo_optimize.py` TEST 5 + gerçek veri ile denenmeli.
@@ -279,8 +283,9 @@ pipeline_runner.py
 14. - [ ] **`shared_utils.check_input` yalnızca `.tif` uzantısını kontrol ediyor** (`.tiff`, `.TIF` değil —
     `.lower()` var ama `.tiff` atlanıyor); UI `.tiff` dosyalarına izin veriyor. `geo_get_ref_dem` kendi CRS
     kontrolünü yapıyor, bu hata onu etkilemiyor.
-15. - [ ] **`shapely` yok:** `shared_utils` import'unda uyarı veriyor (`geo_get_ref_dem` içinde bastırıldı);
-    `polygons2grid`/maske özelliği için `requirements.txt`'e eklenmeli.
+15. - [x] **`shapely`/`pyshp`:** `requirements.txt`'e eklendi (ikisi de hafif, GDAL getirmiyor). shapely yoksa
+    `polygons2grid` numpy yoluna döner; pyshp (veya fiona) yoksa shapefile okunamaz ve `ImportError` verilir.
+    Not: `fiona` bilerek seçilmedi — rasterio ile iki ayrı GDAL kopyası yüklemek sorun çıkarabiliyor.
 
 ---
 

@@ -33,12 +33,19 @@ modül yükler. Arayüz katmanları core koda hiç dokunmaz.
 git clone https://github.com/Ksatura/heximap.git
 cd heximap/python
 
-# Sanal ortam (önerilen)
-python -m venv heximap-env
-source heximap-env/bin/activate        # Windows: heximap-env\Scripts\activate
+# Sanal ortam (önerilen) — repodan bağımsız, sabit bir konumda oluşturun
+python3 -m venv ~/heximap-env
+source ~/heximap-env/bin/activate      # Windows: %USERPROFILE%\heximap-env\Scripts\activate
 
 pip install -r requirements.txt
 ```
+
+> **`No such file or directory` hatası mı alıyorsunuz?** `source heximap-env/bin/activate`
+> **göreli** bir yoldur; yalnızca ortamın bulunduğu klasörde çalışırken işe yarar.
+> Ortamı yukarıdaki gibi ev dizininde oluşturduysanız her zaman tam yolu kullanın:
+> `source ~/heximap-env/bin/activate`. Dosyanın var olduğunu `ls ~/heximap-env/bin/activate`
+> ile doğrulayabilirsiniz; yoksa ortam başka bir yerdedir (`find ~ -name activate -path "*env*"`)
+> veya yukarıdaki `python3 -m venv` komutuyla yeniden oluşturun.
 
 ### Sistem bağımlılıkları
 
@@ -56,6 +63,7 @@ brew install zenity
 ## Çalıştırma
 
 ```bash
+source ~/heximap-env/bin/activate
 cd heximap/python
 streamlit run app.py
 ```
@@ -194,6 +202,7 @@ python/
 - `get_ref_dem_fn` henüz bağlı değildir; referans DEM yükleyicisi
   `pipeline_runner`'da `None` geçilir.
 - ICP hizalama için `open3d` gerekir; kurulu değilse atlanır (uyarı verir).
+- Kararsız arazi maskesi (shapefile) için `pyshp` gerekir; `shapely` kuruluysa poligon testi hızlanır, yoksa saf numpy yoluna döner. Maske poligonları WGS84 (enlem/boylam) olmalıdır.
 - Düz arazide (dejenere fundamental matris), kar/gölge/su üzerinde stereo
   eşleştirme başarısız olabilir (orijinal MATLAB kısıtlarından miras).
 

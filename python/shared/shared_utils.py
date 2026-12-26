@@ -45,12 +45,12 @@ except ImportError:
     warnings.warn("rasterio kurulu değil. readGeotiffRegion çalışmayacak.")
 
 try:
-    from shapely.geometry import shape, Point
-    from shapely.vectorized import contains
+    from shapely.geometry import shape, Point  # noqa: F401
     HAS_SHAPELY = True
 except ImportError:
+    # shapely opsiyoneldir: yoksa polygons2grid saf numpy even-odd testine döner
+    # (GeoJSON Polygon/MultiPolygon, delikler dahil; büyük poligonlarda yavaş).
     HAS_SHAPELY = False
-    warnings.warn("shapely kurulu değil. polygons2grid sınırlı çalışacak.")
 
 
 # ===========================================================================
@@ -329,39 +329,96 @@ def polygons2grid(polygons, vX, vY, block_size=None):
 
 
 def _load_shapefile(path):
-    """Shapefile'dan poligon listesi yükler."""
+    """
+    Shapefile'dan GeoJSON benzeri poligon geometrileri yükler.
+
+    Okuyucu önceliği: pyshp (saf Python) → fiona. İkisi de yoksa ImportError
+    (eskiden sessizce boş maske döndürülüyordu).
+    """
+    path = str(path)
     try:
-        import fiona
-        with fiona.open(path) as src:
-            return [feature['geometry'] for feature in src]
+        import shapefile as _pyshp
     except ImportError:
-        warnings.warn("fiona kurulu değil. Shapefile okunamıyor.")
-        return []
+        _pyshp = None
+
+    if _pyshp is not None:
+        with _pyshp.Reader(path) as rd:
+            geoms = [dict(sh.__geo_interface__) for sh in rd.shapes()
+                     if sh.shapeType != 0]
+    else:
+        try:
+            import fiona
+        except ImportError:
+            raise ImportError(
+                "Shapefile okumak için pyshp (veya fiona) gerekli: "
+                "pip install pyshp")
+        with fiona.open(path) as src:
+            geoms = [f['geometry'] for f in src if f['geometry'] is not None]
+
+    polys = [g for g in geoms if g.get('type') in ('Polygon', 'MultiPolygon')]
+    if geoms and not polys:
+        raise ValueError(
+            f"Shapefile poligon içermiyor (bulunan: "
+            f"{sorted({g.get('type') for g in geoms})}): {path}")
+    return polys
 
 
 def _rasterize_polygons(polygons, vX, vY):
     """Bir blok üzerinde poligonları rasterleştirir."""
     mX, mY = np.meshgrid(vX, vY)
-    pts_flat = np.column_stack([mX.ravel(), mY.ravel()])
-    mask = np.zeros(len(pts_flat), dtype=bool)
+    x = mX.ravel()
+    y = mY.ravel()
+    mask = np.zeros(x.size, dtype=bool)
 
     for geom in polygons:
         try:
             if HAS_SHAPELY:
+                import shapely
                 from shapely.geometry import shape as shp_shape
                 poly = shp_shape(geom) if isinstance(geom, dict) else geom
-                from shapely.vectorized import contains as shp_contains
-                mask |= shp_contains(poly, pts_flat[:, 0], pts_flat[:, 1])
+                if hasattr(shapely, 'contains_xy'):          # shapely >= 2.0
+                    mask |= shapely.contains_xy(poly, x, y)
+                else:                                          # shapely 1.x
+                    from shapely.vectorized import contains as shp_contains
+                    mask |= shp_contains(poly, x, y)
+            elif isinstance(geom, dict):
+                mask |= _contains_geojson(geom, x, y)
             else:
-                # Basit ray casting (shapely yoksa)
-                coords = (geom.get('coordinates', [[]])[0]
-                          if isinstance(geom, dict) else [])
-                if coords:
-                    mask |= _ray_cast(np.array(coords), pts_flat)
+                raise TypeError(
+                    "shapely olmadan yalnızca GeoJSON sözlükleri desteklenir")
         except Exception as e:
             warnings.warn(f"Poligon rasterleştirme hatası: {e}")
 
     return mask.reshape(len(vY), len(vX))
+
+
+def _contains_geojson(geom, x, y):
+    """
+    GeoJSON Polygon / MultiPolygon / GeometryCollection için nokta-içi testi
+    (shapely'siz). Her poligonun tüm halkaları even-odd kuralıyla birleştirilir,
+    böylece delikler doğru işlenir.
+    """
+    kind = geom.get('type')
+    if kind == 'GeometryCollection':
+        out = np.zeros(len(x), dtype=bool)
+        for g in geom.get('geometries', []):
+            out |= _contains_geojson(g, x, y)
+        return out
+    if kind == 'Polygon':
+        polys = [geom['coordinates']]
+    elif kind == 'MultiPolygon':
+        polys = geom['coordinates']
+    else:
+        raise ValueError(f"Desteklenmeyen geometri türü: {kind}")
+
+    pts = np.column_stack([x, y])
+    out = np.zeros(len(pts), dtype=bool)
+    for rings in polys:
+        inside = np.zeros(len(pts), dtype=bool)
+        for ring in rings:
+            inside ^= _ray_cast(np.asarray(ring, dtype=float)[:, :2], pts)
+        out |= inside
+    return out
 
 
 def _ray_cast(poly_xy, pts):

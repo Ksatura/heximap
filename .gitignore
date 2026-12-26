@@ -1,3 +1,8 @@
 mexopencv-master/*
 __pycache__/
 *.pyc
+
+# Sanal ortamlar (repo içinde oluşturulduysa)
+heximap-env/
+venv/
+.venv/

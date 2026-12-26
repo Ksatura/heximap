@@ -52,6 +52,7 @@ try:
         geo_init_trans,
         geo_apply_trans,
         geo_get_ref_dem,
+        prepare_unstable_mask,
         curvature_correction,
         HAS_OPEN3D,
     )
@@ -1133,6 +1134,150 @@ def _t11_end_to_end():
 
 
 # ===========================================================================
+# TEST 12 — kararsız arazi maskesi (shapefile)
+# ===========================================================================
+def test_unstable_mask():
+    section("TEST 12 · kararsız arazi maskesi (shp_path)")
+    run_test("prepare_unstable_mask: içeride True, dışarıda False, genişletilmiş",
+             _t12_mask_geometry)
+    run_test("bozuk DEM bölgesi maskelenince hizalama düzelir", _t12_end_to_end)
+    run_test("örtüşmeyen maske uyarı verir", _t12_empty_mask_warns)
+
+
+def _skip_without_pyshp(name):
+    try:
+        import shapefile  # noqa: F401
+        return False
+    except ImportError:
+        results.append((name, None, "atlandı — pyshp yok"))
+        return True
+
+
+def _write_poly_shp(path, ring_ll):
+    import shapefile
+    ring = [list(p) for p in ring_ll]
+    # pyshp: dış halka saat yönünde olmalı
+    area2 = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1)
+                in zip(ring[:-1], ring[1:]))
+    if area2 > 0:
+        ring = ring[::-1]
+    with shapefile.Writer(str(path)) as w:
+        w.field('id', 'N')
+        w.poly([ring])
+        w.record(1)
+
+
+def _t12_mask_geometry():
+    if _skip_without_pyshp("prepare_unstable_mask"):
+        return "atlandı"
+    # ~90-110 m'lik referans piksel (SRTM/Copernicus 3 arc-sec'e yakın)
+    v_lon = 33.9 + 0.001 * np.arange(400)
+    v_lat = 40.1 - 0.001 * np.arange(400)
+    m_lon, m_lat = np.meshgrid(v_lon, v_lat)
+    pts_ref_utm, _, _ = ll2utm(np.column_stack([m_lon.ravel(), m_lat.ravel()]),
+                               36, 'N')
+    v_x = np.arange(pts_ref_utm[:, 0].min(), pts_ref_utm[:, 0].max() + 90, 90.)
+    v_y = np.arange(pts_ref_utm[:, 1].max(), pts_ref_utm[:, 1].min() - 90, -90.)
+
+    c_lon, c_lat, half = 34.11, 39.91, 0.03
+    ring = [(c_lon - half, c_lat - half), (c_lon + half, c_lat - half),
+            (c_lon + half, c_lat + half), (c_lon - half, c_lat + half),
+            (c_lon - half, c_lat - half)]
+
+    def cell(lon, lat):
+        u, _, _ = ll2utm(np.array([[lon, lat]]), 36, 'N')
+        return (int(round((v_y[0] - u[0, 1]) / 90.)),
+                int(round((u[0, 0] - v_x[0]) / 90.)))
+
+    with tempfile.TemporaryDirectory() as d:
+        shp = Path(d) / "mask.shp"
+        _write_poly_shp(shp, ring)
+        mask = prepare_unstable_mask(str(shp), v_lon, v_lat, pts_ref_utm,
+                                     v_x, v_y)
+
+    assert mask.shape == (len(v_y), len(v_x)) and mask.dtype == bool
+    assert mask[cell(c_lon, c_lat)], "poligon merkezi maskelenmedi"
+    # Poligon doğu kenarının ~85 m dışı: 3 hücrelik (270 m) genişletme içinde kalmalı
+    assert mask[cell(c_lon + half + 0.0010, c_lat)], "genişletme uygulanmadı"
+    # ~700 m dışı: maske dışı
+    assert not mask[cell(c_lon + half + 0.0083, c_lat)], "maske çok genişledi"
+    assert not mask[cell(33.95, 39.75)], "uzak nokta maskelendi"
+    return f"{int(mask.sum())} hücre"
+
+
+def _t12_empty_mask_warns():
+    if _skip_without_pyshp("boş maske uyarısı"):
+        return "atlandı"
+    v_lon = 33.9 + 0.01 * np.arange(20)
+    v_lat = 40.1 - 0.01 * np.arange(20)
+    m_lon, m_lat = np.meshgrid(v_lon, v_lat)
+    pts_ref_utm, _, _ = ll2utm(np.column_stack([m_lon.ravel(), m_lat.ravel()]),
+                               36, 'N')
+    v_x = np.arange(pts_ref_utm[:, 0].min(), pts_ref_utm[:, 0].max() + 90, 90.)
+    v_y = np.arange(pts_ref_utm[:, 1].max(), pts_ref_utm[:, 1].min() - 90, -90.)
+    far = [(10., 10.), (10.1, 10.), (10.1, 10.1), (10., 10.1), (10., 10.)]
+    with tempfile.TemporaryDirectory() as d:
+        shp = Path(d) / "far.shp"
+        _write_poly_shp(shp, far)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            mask = prepare_unstable_mask(str(shp), v_lon, v_lat, pts_ref_utm,
+                                         v_x, v_y)
+    assert not mask.any()
+    assert any("örtüşmüyor" in str(c.message) for c in caught), "uyarı yok"
+    return "uyarı verildi"
+
+
+def _t12_end_to_end():
+    if _skip_without_pyshp("geo_opti_trans maske"):
+        return "atlandı"
+    e, n = np.meshgrid(600000. + np.arange(0, 6000, 25.),
+                       4400000. + np.arange(0, 6000, 25.))
+    utm = np.column_stack([e.ravel(), n.ravel()])
+    ll = utm2ll(np.column_stack([utm, np.zeros(len(utm))]), 36, 'N')
+    pts = np.vstack([utm.T, _terrain_ll(ll[:, 0], ll[:, 1]), np.ones(len(utm))])
+
+    # Bozulacak bölge: sahnenin yaklaşık %17'si (UTM dikdörtgeni → lon/lat halkası)
+    corners_utm = np.array([[601000., 4401000., 0.], [603500., 4401000., 0.],
+                            [603500., 4403500., 0.], [601000., 4403500., 0.],
+                            [601000., 4401000., 0.]])
+    ring = [tuple(p[:2]) for p in utm2ll(corners_utm, 36, 'N')]
+
+    opt = {'rotation': [5., 5., 5.], 'translation': [0., 0., 50.],
+           'scale': [float('nan')] * 3, 'globalScale': 0.,
+           'maxIterations': 50, 'polySurf': False}
+
+    with tempfile.TemporaryDirectory() as d:
+        lon0, lat0 = ll[:, 0].min() - 0.05, ll[:, 1].max() + 0.05
+        vx = lon0 + 0.001 * (np.arange(300) + .5)
+        vy = lat0 - 0.001 * (np.arange(300) + .5)
+        mx, my = np.meshgrid(vx, vy)
+        data = _terrain_ll(mx, my)
+        inside = (mx > min(r[0] for r in ring)) & (mx < max(r[0] for r in ring)) \
+            & (my > min(r[1] for r in ring)) & (my < max(r[1] for r in ring))
+        data[inside] += 300.0                    # kararsız arazi: +300 m
+        tif = _write_tif(Path(d) / "ref.tif", lon0, lat0, 300, 300, 0.001,
+                         data=data)
+        shp = Path(d) / "mask.shp"
+        _write_poly_shp(shp, ring)
+
+        out = {}
+        for tag, shp_arg in (("maskesiz", None), ("maskeli", str(shp))):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                _, s_out = geo_opti_trans(pts, str(tif), shp_arg, zone=36,
+                                          hemisphere='N', opt=opt,
+                                          get_ref_dem_fn=geo_get_ref_dem)
+            out[tag] = s_out['verticalRMSE']
+
+    assert out["maskeli"] < 5.0, f"maskeli RMSE {out['maskeli']:.2f} m"
+    assert out["maskesiz"] > 3 * out["maskeli"], \
+        f"maske etkisiz: maskesiz={out['maskesiz']:.2f}, maskeli={out['maskeli']:.2f}"
+    return f"RMSE maskesiz={out['maskesiz']:.1f} m → maskeli={out['maskeli']:.2f} m"
+
+
+
+# ===========================================================================
 def main():
     print("\n" + "=" * 60)
     print("  GEOREF ENTEGRASYON TESTİ")
@@ -1150,6 +1295,7 @@ def main():
     test_curvature_correction_scaled()
     test_geo_apply_trans()
     test_geo_get_ref_dem()
+    test_unstable_mask()
 
     # ---------------------------------------------------------------------------
     # Özet

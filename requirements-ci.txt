@@ -23,6 +23,8 @@ scikit-image>=0.21
 # GDAL==$(gdal-config --version)
 pyproj>=3.5
 rasterio>=1.3
+pyshp>=2.3      # shapefile okuma testleri
+shapely>=2.0    # polygons2grid shapely yolu testi
 
 # Test altyapısı
 pytest>=7.4

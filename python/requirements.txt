@@ -15,6 +15,8 @@ scikit-image>=0.22.0               # CLAHE (equalize_adapthist)
 # ── Coğrafi veri ──────────────────────────────────────────────────────────
 rasterio>=1.3.9                    # GeoTIFF okuma/yazma, önizleme
 pyproj>=3.6.0                      # UTM projeksiyon dönüşümü
+pyshp>=2.3                         # shapefile okuma (kararsız arazi maskesi), saf Python
+shapely>=2.0                       # poligon içi nokta testi (hızlı); yoksa numpy yoluna döner
 
 # ── Görselleştirme ────────────────────────────────────────────────────────
 matplotlib>=3.8.0                  # DEM önizleme

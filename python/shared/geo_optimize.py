@@ -31,6 +31,7 @@ Dahili bağımlılıklar:
 import copy
 import numpy as np
 from scipy.optimize import minimize
+from scipy.ndimage import binary_dilation
 import warnings
 
 import sys
@@ -603,6 +604,58 @@ def optimize_dem(pts, dem_ref, mask, vX, vY, opt):
 
 
 # ===========================================================================
+# KARARSIZ ARAZİ MASKESİ
+# MATLAB karşılığı: 3_georef/prepareRefDem.m (lM kısmı)
+# ===========================================================================
+
+# MATLAB strel('disk', 3): 7x7, 37 piksel
+_DISK3 = np.array([
+    [0, 0, 1, 1, 1, 0, 0],
+    [0, 1, 1, 1, 1, 1, 0],
+    [1, 1, 1, 1, 1, 1, 1],
+    [1, 1, 1, 1, 1, 1, 1],
+    [1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 0],
+    [0, 0, 1, 1, 1, 0, 0],
+], dtype=bool)
+
+
+def prepare_unstable_mask(shp_path, v_lon, v_lat, pts_ref_utm, v_x, v_y):
+    """
+    Shapefile poligonlarından (WGS84) UTM referans ızgarasında kararsız arazi
+    maskesi üretir ve 3 piksel (disk) genişletir.
+
+    Parametreler
+    ----------
+    shp_path    : str | Path — poligon shapefile (WGS84 enlem/boylam)
+    v_lon, v_lat: referans DEM'in boylam (artan) / enlem (azalan) vektörleri
+    pts_ref_utm : (H*W, 2+) — referans DEM piksellerinin UTM koordinatları
+                  (meshgrid(v_lon, v_lat) sırasıyla, satır-satır)
+    v_x, v_y    : UTM ızgara vektörleri
+
+    Döndürür
+    -------
+    np.ndarray, bool, shape (len(v_y), len(v_x))
+    """
+    from shared_utils import polygons2grid, check_input
+
+    if isinstance(shp_path, (str, Path)):
+        check_input(shp_path)          # .prj WGS84 değilse ValueError
+
+    lm = polygons2grid(shp_path, v_lon, v_lat)
+    if not lm.any():
+        warnings.warn(
+            "Kararsız arazi maskesi referans DEM bölgesiyle hiç örtüşmüyor "
+            "(maske boş). Shapefile WGS84 enlem/boylam mı ve doğru bölgeyi "
+            "kapsıyor mu?")
+    grid = points2grid(
+        np.vstack([pts_ref_utm[:, 0], pts_ref_utm[:, 1],
+                   lm.ravel().astype(float)]),
+        v_x, v_y, 'sparse')
+    return binary_dilation(np.nan_to_num(grid, nan=0.0) > 0, structure=_DISK3)
+
+
+# ===========================================================================
 # GEO OPTI TRANS
 # MATLAB karşılığı: 3_georef/geoOptiTrans.m
 # ===========================================================================
@@ -652,7 +705,10 @@ def geo_opti_trans(pts, ref_path, shp_path, zone, hemisphere, opt,
     )
 
     # Kararsız arazi maskesi
-    mask = np.zeros(dem_utm.shape, dtype=bool)
+    if shp_path:
+        mask = prepare_unstable_mask(shp_path, vLon, vLat, pts_ref_utm, vX, vY)
+    else:
+        mask = np.zeros(dem_utm.shape, dtype=bool)
 
     # ICP hizalama
     mT = align_dem(pts, dem_utm, mask, vX, vY)
@@ -698,11 +754,7 @@ def geo_get_ref_dem(win, ref_path, buffer_pct=10, min_coverage=0.5):
     """
     try:
         import rasterio
-        with warnings.catch_warnings():
-            # shared_utils shapely yoksa import sırasında uyarır; burada
-            # shapefile (polygons2grid) kullanılmıyor.
-            warnings.filterwarnings("ignore", message=".*shapely.*")
-            from shared_utils import read_geotiff_region
+        from shared_utils import read_geotiff_region
     except ImportError as exc:
         raise ImportError(f"Referans DEM okumak için rasterio gerekli: {exc}")
 
