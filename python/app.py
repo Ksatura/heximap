@@ -47,6 +47,9 @@ from typing import Any
 
 import streamlit as st
 
+from shared.canvas_utils import parse_canvas_points
+from shared.file_dialog import run_file_dialog
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Thread-safe Zenity state
 # ───────────────────────────────────────────────────────────────────────────
@@ -55,8 +58,23 @@ import streamlit as st
 # Her Streamlit rerun başında _sync_zenity_to_session() ile session_state'e
 # kopyalanır; widget'lar session_state'ten okur.
 # ═══════════════════════════════════════════════════════════════════════════
-_ZENITY_RUNNING: dict[str, bool] = {}  # session_key → True/False
-_ZENITY_RESULTS: dict[str, str]  = {}  # session_key → seçilen yol
+@st.cache_resource
+def _dialog_store() -> dict:
+    """
+    Dosya seçici thread'leri ile Streamlit çalıştırmaları arasındaki kalıcı depo.
+
+    NEDEN cache_resource: Streamlit her rerun'da betiği YENİ bir modül
+    isim alanında çalıştırır; modül düzeyindeki `{}` her seferinde yeniden
+    oluşur ve önceki çalıştırmadan başlatılan thread eski (artık kimsenin
+    okumadığı) sözlüğe yazardı → seçilen yol hiç arayüze ulaşmazdı.
+    """
+    return {"running": {}, "results": {}, "errors": {}}
+
+
+_DIALOG = _dialog_store()
+_ZENITY_RUNNING: dict[str, bool] = _DIALOG["running"]   # session_key → çalışıyor mu
+_ZENITY_RESULTS: dict[str, str]  = _DIALOG["results"]   # session_key → seçilen yol
+_ZENITY_ERRORS:  dict[str, str]  = _DIALOG["errors"]    # session_key → hata mesajı
 
 
 # ── Sayfa yapılandırması ───────────────────────────────────────────────────
@@ -70,15 +88,26 @@ st.set_page_config(
 # ── Logo ───────────────────────────────────────────────────────────────────
 _LOGO_PATH = Path(__file__).resolve().parent / "logo" / "logo.png"
 
+@st.cache_data(show_spinner=False)
+def _logo_data_uri(max_px: int = 300) -> str | None:
+    """Logoyu küçültüp base64 data-URI olarak döndürür (1,4 MB PNG her rerun'da gömülmez)."""
+    if not _LOGO_PATH.exists():
+        return None
+    import io
+    from PIL import Image
+    im = Image.open(_LOGO_PATH).convert("RGBA")
+    im.thumbnail((max_px, max_px), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, format="PNG", optimize=True)
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
 def _logo_html() -> str:
-    """Logo varsa base64 <img>, yoksa metin başlık döndürür."""
-    if _LOGO_PATH.exists():
-        data = base64.b64encode(_LOGO_PATH.read_bytes()).decode()
-        return (
-            f'<img src="data:image/png;base64,{data}" '
-            f'style="height:52px;width:auto;object-fit:contain;" alt="HEXIMAP">'
-        )
-    return '<h1 class="hx-title">⬡ HEXIMAP</h1>'
+    """Kenar çubuğu logosu: duyarlı, en çok 150×150 px, oran korunur."""
+    uri = _logo_data_uri()
+    if uri is None:
+        return ""
+    return f'<div class="hx-logo"><img src="{uri}" alt="HEXIMAP"></div>'
 
 
 # ── CSS ────────────────────────────────────────────────────────────────────
@@ -92,6 +121,8 @@ html, body, [class*="css"] { font-family: 'IBM Plex Sans', sans-serif; }
     padding: 1.4rem 2rem; margin: -1rem -1rem 2rem -1rem;
     display:flex; align-items:center; gap:1.2rem;
 }
+.hx-logo { text-align:center; margin:0 0 0.8rem 0; }
+.hx-logo img { width:100%; max-width:150px; height:auto; aspect-ratio:1/1; object-fit:contain; }
 .hx-title {
     font-family:'IBM Plex Mono',monospace; font-size:1.8rem;
     font-weight:600; color:#2dd4bf; letter-spacing:0.08em; margin:0;
@@ -129,9 +160,9 @@ section[data-testid="stSidebar"] label { font-size:0.82rem !important; color:#94
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown(f"""
+st.markdown("""
 <div class="hx-header">
-    {_logo_html()}
+    <h1 class="hx-title">⬡ HEXIMAP</h1>
     <div>
         <p class="hx-subtitle">Hexagon KH-9 Imagery · DEM Extraction Pipeline</p>
     </div>
@@ -223,62 +254,56 @@ def _log_widget(placeholder=None) -> None:
         st.markdown(html, unsafe_allow_html=True)
 
 
-# ── Zenity dosya seçici ────────────────────────────────────────────────────
+# ── Dosya / klasör seçici (zenity → tkinter) ───────────────────────────────
 def _zenity_browse(session_key: str, start_dir: str = "",
                    folder_only: bool = False) -> None:
     """
-    Zenity'i ayrı bir thread'de başlatır.
-
-    DÜZELTİLDİ (v6): Thread içinde st.session_state KULLANILMIYOR.
-    _ZENITY_RUNNING ve _ZENITY_RESULTS modül-düzeyi dict'lerine yazılır.
-    Bir sonraki rerun'da _sync_zenity_to_session() bunları session_state'e taşır.
+    Seçiciyi ayrı bir thread'de başlatır. Thread st.session_state'e DOKUNMAZ;
+    sonuç/hata kalıcı _dialog_store() sözlüklerine yazılır, bir sonraki
+    rerun'da _sync_zenity_to_session() ana thread'e taşır.
     """
     if _ZENITY_RUNNING.get(session_key):
         return  # zaten çalışıyor
 
     _ZENITY_RUNNING[session_key] = True
+    results, errors, running = _ZENITY_RESULTS, _ZENITY_ERRORS, _ZENITY_RUNNING
 
     def _run():
-        env = os.environ.copy()
-        env.setdefault("DISPLAY", ":0")
         try:
-            if folder_only:
-                cmd = ["zenity", "--file-selection", "--directory",
-                       "--title=Klasör Seç"]
-            else:
-                cmd = [
-                    "zenity", "--file-selection",
-                    "--title=Dosya Seç",
-                    "--file-filter=GeoTIFF | *.tif *.tiff *.TIF *.TIFF",
-                    "--file-filter=Shapefile | *.shp",
-                    "--file-filter=Tüm dosyalar | *",
-                ]
-            if start_dir and Path(start_dir).exists():
-                cmd += [f"--filename={start_dir}/"]
-            cmd += ["--modal"]
-            r = subprocess.run(cmd, capture_output=True, text=True,
-                               timeout=300, env=env)
-            path = r.stdout.strip()
+            path, err = run_file_dialog(folder_only=folder_only,
+                                        start_dir=start_dir)
             if path:
-                _ZENITY_RESULTS[session_key] = path   # ← thread-safe
-        except Exception:
-            pass
+                results[session_key] = path
+            elif err:
+                errors[session_key] = err
+        except Exception as exc:                       # beklenmeyen hata da görünür olsun
+            errors[session_key] = f"Dosya seçici beklenmeyen hata verdi: {exc}"
         finally:
-            _ZENITY_RUNNING[session_key] = False       # ← thread-safe
+            running[session_key] = False
 
     threading.Thread(target=_run, daemon=True).start()
 
 
 def _browse_button(session_key: str, btn_key: str,
-                   start_dir: str = "", folder_only: bool = False) -> None:
+                   start_dir: str = "", folder_only: bool = False,
+                   label: str | None = None, full_width: bool = False) -> None:
     """
-    Gözat butonu — Zenity thread başlatır, st.rerun() ÇAĞIRMAZ.
-    Polling bloğu (sayfa sonu) sonucu yakalar ve rerun'u tetikler.
+    Gözat butonu — seçici thread'ini başlatır, st.rerun() ÇAĞIRMAZ.
+    Sayfa sonundaki polling bloğu sonucu yakalar ve rerun'u tetikler.
     """
     is_running = _ZENITY_RUNNING.get(session_key, False)
-    label = "⏳" if is_running else "📂"
-    if st.button(label, key=btn_key, help="Dosya seç", disabled=is_running):
+    if is_running:
+        text = "⏳ Seçiliyor…" if label else "⏳"
+    else:
+        text = label or "📂"
+    help_txt = "Klasör seç" if folder_only else "Dosya seç"
+    if st.button(text, key=btn_key, help=help_txt, disabled=is_running,
+                 use_container_width=full_width):
         _zenity_browse(session_key, start_dir=start_dir, folder_only=folder_only)
+
+    err = _ZENITY_ERRORS.pop(session_key, None)
+    if err:
+        st.warning(err)
 
 
 # ── GeoTIFF önizleme ───────────────────────────────────────────────────────
@@ -325,37 +350,8 @@ def _geotiff_preview(tiff_path: str, max_px: int = 800):
 
 # ── Canvas yardımcısı ──────────────────────────────────────────────────────
 def _parse_canvas_points(objects: list, display_scale: float) -> list:
-    """
-    st_canvas "point" modundan gelen nesneleri önizleme piksel uzayına çevirir.
-
-    st_canvas point modu → tip: "path", veri: [["M", x, y], ["L", x, y], ...]
-    Her "path" nesnesi bir noktaya karşılık gelir; ilk "M" komutu koordinatı verir.
-    Eski "circle" tipi de fallback olarak desteklenir.
-    """
-    pts = []
-    for obj in objects:
-        obj_type = obj.get("type", "")
-
-        if obj_type == "path":
-            for cmd in obj.get("path", []):
-                if isinstance(cmd, list) and len(cmd) >= 3 and cmd[0] in ("M", "L"):
-                    try:
-                        pts.append([float(cmd[1]) / display_scale,
-                                    float(cmd[2]) / display_scale])
-                        break  # her path nesnesi = 1 nokta
-                    except (ValueError, TypeError):
-                        continue
-
-        elif obj_type in ("circle", "point"):
-            try:
-                r  = float(obj.get("radius", 0))
-                cx = float(obj.get("left", 0)) + r
-                cy = float(obj.get("top",  0)) + r
-                pts.append([cx / display_scale, cy / display_scale])
-            except (ValueError, TypeError):
-                continue
-
-    return pts  # önizleme piksel uzayında
+    """canvas nesneleri → önizleme pikseli. Ayrıntılar: shared/canvas_utils.py"""
+    return parse_canvas_points(objects, display_scale)
 
 
 def _canvas_corner_picker(img, tiff_scale: float, corners: list,
@@ -612,10 +608,20 @@ def _build_gcp_arrays(gcp_points: list):
 # SIDEBAR
 # ═══════════════════════════════════════════════════════════════════════════
 with st.sidebar:
+    st.markdown(_logo_html(), unsafe_allow_html=True)
     st.markdown("### 📁 Çalışma Klasörü")
-    work_dir  = st.text_input("Proje klasörü",
-                               value=str(Path.home() / "heximap_project"))
+    if "work_dir_z" in st.session_state["zenity_results"]:
+        st.session_state["work_dir"] = st.session_state["zenity_results"].pop("work_dir_z")
+    st.session_state.setdefault("work_dir", str(Path.home() / "heximap_project"))
+    work_dir  = st.text_input("Proje klasörü", key="work_dir")
     work_path = Path(work_dir)
+    _wd = Path(work_dir).expanduser()
+    _browse_button(
+        "work_dir_z", "fbtn_work",
+        start_dir=str(_wd if _wd.exists() else (_wd.parent if _wd.parent.exists()
+                                                else Path.home())),
+        folder_only=True, label="📂 Klasör Seç", full_width=True,
+    )
 
     st.divider()
     st.markdown("### ⚙️ Pipeline Adımları")
@@ -686,6 +692,10 @@ for pi, pair in enumerate(pairs):
     with del_col:
         if len(pairs) > 1 and st.button("🗑", key=f"del_{pi}"):
             pairs.pop(pi)
+            # indeksler kaydığı için eski dosya-yolu widget durumları geçersiz
+            for _k in [k for k in st.session_state
+                       if str(k).startswith(("finp_l_", "finp_r_"))]:
+                del st.session_state[_k]
             st.rerun()
 
     # ── Dosya yolları ──────────────────────────────────────────────────────
@@ -694,18 +704,23 @@ for pi, pair in enumerate(pairs):
     with path_l_col:
         st.markdown("**Sol yarı (a)**")
         zkey_l = f"file_l_{pi}"
-        # Zenity sonucu geldiyse uygula
+        fkey_l = f"finp_l_{pi}"
+        # Seçici sonucu geldiyse uygula. text_input anahtarı olan bir widget'ın
+        # değeri value= ile DEĞİL session_state[anahtar] ile belirlenir; sonucu
+        # widget oluşturulmadan ÖNCE oraya yazmazsak eski metin geri yazılır.
         if zkey_l in st.session_state["zenity_results"]:
-            pair["file_l"]       = st.session_state["zenity_results"].pop(zkey_l)
+            _picked = st.session_state["zenity_results"].pop(zkey_l)
+            pair["file_l"]       = _picked
+            st.session_state[fkey_l] = _picked
             pair["preview_l"]    = None
             pair["corners_l"]    = []
             pair["canvas_ver_l"] += 1
 
+        st.session_state.setdefault(fkey_l, pair["file_l"])
         inp_c, btn_c = st.columns([5, 1])
         with inp_c:
             new_l = st.text_input(
-                "Sol GeoTIFF", key=f"finp_l_{pi}",
-                value=pair["file_l"],
+                "Sol GeoTIFF", key=fkey_l,
                 placeholder="/veri/DZB_001a.tif",
                 label_visibility="collapsed",
             )
@@ -736,17 +751,20 @@ for pi, pair in enumerate(pairs):
     with path_r_col:
         st.markdown("**Sağ yarı (b)**")
         zkey_r = f"file_r_{pi}"
+        fkey_r = f"finp_r_{pi}"
         if zkey_r in st.session_state["zenity_results"]:
-            pair["file_r"]       = st.session_state["zenity_results"].pop(zkey_r)
+            _picked = st.session_state["zenity_results"].pop(zkey_r)
+            pair["file_r"]       = _picked
+            st.session_state[fkey_r] = _picked
             pair["preview_r"]    = None
             pair["corners_r"]    = []
             pair["canvas_ver_r"] += 1
 
+        st.session_state.setdefault(fkey_r, pair["file_r"])
         inp_c, btn_c = st.columns([5, 1])
         with inp_c:
             new_r = st.text_input(
-                "Sağ GeoTIFF", key=f"finp_r_{pi}",
-                value=pair["file_r"],
+                "Sağ GeoTIFF", key=fkey_r,
                 placeholder="/veri/DZB_001b.tif",
                 label_visibility="collapsed",
             )
@@ -1540,7 +1558,7 @@ if not st.session_state["pipeline_running"]:
 # Bu sayede _browse_button'da st.rerun() olmadan dosya yolu güncellenir.
 # ═══════════════════════════════════════════════════════════════════════════
 _any_zenity_running = any(_ZENITY_RUNNING.values())
-_has_zenity_result  = bool(_ZENITY_RESULTS)
+_has_zenity_result  = bool(_ZENITY_RESULTS) or bool(_ZENITY_ERRORS)
 
 if _any_zenity_running or _has_zenity_result:
     time.sleep(1)

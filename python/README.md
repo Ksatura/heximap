@@ -70,6 +70,11 @@ streamlit run app.py
 
 Tarayıcıda `http://localhost:8501` açılır.
 
+**Dosya / klasör seçici (📂):** Streamlit sunucusu kendi makinenizde çalışıyorsa yerel bir
+pencere açılır. Linux'ta `zenity` (yoksa `python3-tk`), Windows/macOS'ta Python'un `tkinter`
+modülü kullanılır; ikisi de yoksa arayüzde açık bir uyarı çıkar ve yolu elle yazabilirsiniz.
+Uzak bir sunucuda çalışıyorsanız yolları elle girin.
+
 ---
 
 ## Pipeline Adımları

@@ -631,6 +631,158 @@ def _t6b_not_polygon():
 
 
 # ===========================================================================
+# TEST 6c — canvas_utils: nokta ayrıştırma (streamlit-drawable-canvas)
+# ===========================================================================
+# Gerçek Fabric.js 6.9.1 çıktısı (streamlit-drawable-canvas 0.13.0 "point" modu:
+# tıklama (300, 200), yarıçap 8, çizgi 2 → left = 300 - (8 + 1) = 291).
+_FABRIC6_POINT = {
+    "type": "Circle", "left": 291, "top": 200, "originX": "left",
+    "originY": "center", "radius": 8, "strokeWidth": 2, "scaleX": 1, "scaleY": 1,
+}
+
+
+def test_canvas_utils():
+    section("TEST 6c · canvas_utils (köşe seçimi ayrıştırıcısı)")
+    run_test("Fabric 6 'Circle' tıklama konumunu geri verir (eski hata: 0 nokta)",
+             _t6c_fabric6)
+    run_test("eski küçük harfli 'circle' ve origin kombinasyonları", _t6c_origins)
+    run_test("display_scale bölmesi ve ölçekli nesne", _t6c_scale)
+    run_test("karışık liste: Rect yok sayılır, path desteklenir, boş giriş",
+             _t6c_mixed)
+
+
+def _t6c_fabric6():
+    from canvas_utils import parse_canvas_points
+    objs = [dict(_FABRIC6_POINT),
+            dict(_FABRIC6_POINT, left=91, top=50)]          # 2. tıklama: (100, 50)
+    pts = parse_canvas_points(objs, 1.0)
+    assert len(pts) == 2, f"{len(pts)} nokta bulundu (beklenen 2)"
+    assert np.allclose(pts[0], [300, 200]), pts[0]
+    assert np.allclose(pts[1], [100, 50]), pts[1]
+    return "(300,200), (100,50)"
+
+
+def _t6c_origins():
+    from canvas_utils import parse_canvas_points
+    base = {"type": "circle", "left": 100, "top": 100, "radius": 8,
+            "strokeWidth": 2}
+    cases = {                                   # Fabric 6.9.1 ile doğrulanan merkezler
+        ("left", "top"):     (109, 109),
+        ("center", "center"): (100, 100),
+        ("left", "center"):  (109, 100),
+    }
+    for (ox, oy), expected in cases.items():
+        got = parse_canvas_points([dict(base, originX=ox, originY=oy)], 1.0)[0]
+        assert np.allclose(got, expected), f"origin {ox}/{oy}: {got} != {expected}"
+    return f"{len(cases)} origin"
+
+
+def _t6c_scale():
+    from canvas_utils import parse_canvas_points
+    pt = parse_canvas_points([dict(_FABRIC6_POINT)], 0.5)[0]
+    assert np.allclose(pt, [600, 400]), pt          # canvas 300,200 → önizleme /0.5
+    big = dict(_FABRIC6_POINT, scaleX=2, scaleY=2, left=282, top=200)
+    pt = parse_canvas_points([big], 1.0)[0]         # kutu (16+2)*2 = 36 → merkez +18
+    assert np.allclose(pt, [300, 200]), pt
+    try:
+        parse_canvas_points([dict(_FABRIC6_POINT)], 0)
+    except ValueError:
+        return "ok"
+    raise AssertionError("display_scale=0 reddedilmedi")
+
+
+def _t6c_mixed():
+    from canvas_utils import parse_canvas_points
+    objs = [{"type": "Rect", "left": 5, "top": 5, "width": 10, "height": 10},
+            {"type": "Path", "path": [["M", 40.0, 60.0], ["L", 41.0, 61.0]]},
+            dict(_FABRIC6_POINT), None, "bozuk"]
+    pts = parse_canvas_points(objs, 1.0)
+    assert len(pts) == 2, pts
+    assert np.allclose(pts[0], [40, 60]) and np.allclose(pts[1], [300, 200]), pts
+    assert parse_canvas_points(None) == [] and parse_canvas_points([]) == []
+    return "ok"
+
+
+# ===========================================================================
+# TEST 6d — file_dialog: dosya/klasör seçici (zenity → tkinter)
+# ===========================================================================
+def test_file_dialog():
+    section("TEST 6d · file_dialog (zenity / tkinter)")
+    run_test("komut oluşturma: zenity, klasör, başlangıç dizini", _t6d_build_zenity)
+    run_test("zenity yoksa tkinter, ikisi de yoksa None", _t6d_build_fallback)
+    run_test("seçim, iptal ve hata (sahte zenity ile gerçek alt süreç)", _t6d_run)
+    run_test("tkinter betiği sözdizimi geçerli", _t6d_tk_script)
+
+
+def _t6d_build_zenity():
+    import file_dialog as fd
+    with tempfile.TemporaryDirectory() as d:
+        cmd, backend = fd.build_dialog_command(
+            True, d, which=lambda n: "/usr/bin/zenity", has_tkinter=False)
+        assert backend == "zenity" and "--directory" in cmd and "--modal" in cmd
+        assert f"--filename={d}/" in cmd
+        cmd, _ = fd.build_dialog_command(
+            False, "/yok/boyle/klasor", which=lambda n: "/usr/bin/zenity")
+        assert not any(a.startswith("--filename") for a in cmd), "olmayan dizin eklendi"
+        assert not any(a == "--directory" for a in cmd)
+        assert any("GeoTIFF" in a for a in cmd)
+    return "ok"
+
+
+def _t6d_build_fallback():
+    import file_dialog as fd
+    cmd, backend = fd.build_dialog_command(
+        True, "", which=lambda n: None, has_tkinter=True)
+    assert backend == "tkinter" and cmd[0] == sys.executable and cmd[3] == "1"
+    cmd, backend = fd.build_dialog_command(
+        False, "", which=lambda n: None, has_tkinter=True)
+    assert cmd[3] == "0"
+    cmd, backend = fd.build_dialog_command(
+        False, "", which=lambda n: None, has_tkinter=False)
+    assert cmd is None and backend is None
+    return "ok"
+
+
+def _t6d_run():
+    import os
+    import stat
+    import file_dialog as fd
+    if sys.platform.startswith("win"):
+        results.append(("file_dialog alt süreç", None, "atlandı — Windows"))
+        return "atlandı"
+
+    def fake(tmp, body):
+        exe = Path(tmp) / "zenity"
+        exe.write_text("#!/bin/sh\n" + body + "\n")
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+
+    old_path = os.environ["PATH"]
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["PATH"] = tmp + os.pathsep + old_path
+            fake(tmp, 'echo "/veri/DZB_001a.tif"')
+            assert fd.run_file_dialog(False, "") == ("/veri/DZB_001a.tif", "")
+            fake(tmp, "exit 1")                                   # iptal
+            assert fd.run_file_dialog(False, "") == ("", "")
+            fake(tmp, 'echo "cannot open display" >&2; exit 5')   # gerçek hata
+            path, err = fd.run_file_dialog(False, "")
+            assert path == "" and "zenity" in err and "cannot open display" in err, err
+        with tempfile.TemporaryDirectory() as empty:              # zenity yok
+            os.environ["PATH"] = empty
+            path, err = fd.run_file_dialog(False, "", has_tkinter=False)
+            assert path == "" and "zenity" in err, err
+    finally:
+        os.environ["PATH"] = old_path
+    return "seçim/iptal/hata/yok"
+
+
+def _t6d_tk_script():
+    import file_dialog as fd
+    compile(fd._TK_SCRIPT, "<tk>", "exec")
+    return "ok"
+
+
+# ===========================================================================
 # TEST 7 — shift_dem
 # ===========================================================================
 def test_shift_dem():
@@ -887,6 +1039,8 @@ def main():
     test_ps_projection()
     test_polygons2grid()
     test_polygons2grid_accuracy()
+    test_canvas_utils()
+    test_file_dialog()
     test_shift_dem()
     test_read_geotiff_region()
     test_check_input()

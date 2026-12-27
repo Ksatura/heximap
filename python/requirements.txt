@@ -2,8 +2,8 @@
 # Kurulum: pip install -r requirements.txt
 
 # ── Arayüz ────────────────────────────────────────────────────────────────
-streamlit>=1.35.0
-streamlit-drawable-canvas>=0.9.3   # canvas köşe seçimi
+streamlit>=1.53.0                   # canvas 0.13.0 (Components v2) bunu gerektirir
+streamlit-drawable-canvas>=0.13.0   # canvas köşe seçimi (Fabric.js 6; eski <=0.9.x yeni Streamlit ile çalışmaz)
 
 # ── Görüntü işleme ────────────────────────────────────────────────────────
 numpy>=1.26.0

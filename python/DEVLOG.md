@@ -1,7 +1,7 @@
 # DEVLOG — Heximap Python Port
 
 > **Repo:** https://github.com/Ksatura/heximap/tree/master/python  
-> **Son güncelleme:** 2026-12-26 (`7a5acd9` üzerine kararsız arazi maskesi + README/venv düzeltmesi)
+> **Son güncelleme:** 2026-12-27 (`abd9c46` üzerine arayüz düzeltmeleri: köşe seçimi, dosya/klasör seçici, logo)
 
 ---
 
@@ -154,7 +154,9 @@ pipeline_runner.py
 
 | Dosya | Durum | Notlar |
 |---|---|---|
-| `app.py` | ✅ | v6, GCP paneli |
+| `app.py` | ✅ | v7: köşe seçimi, dosya/klasör seçici, kenar çubuğu logosu düzeltildi (#25–28) |
+| `shared/canvas_utils.py` | ✅ | canvas nesnelerini piksele çevirir (Fabric 6 `Circle`) |
+| `shared/file_dialog.py` | ✅ | zenity → tkinter dosya/klasör seçici, hatalar görünür |
 | `pipeline_runner.py` | ✅ (tek pencere) | `run_georef` artık `geo_apply_trans` çağırıyor → `TriangulatedPointsGeoref` üretiliyor |
 | `shared/utils.py` | ✅ | absor + RANSAC |
 | `shared/shared_utils.py` | ✅ | `polygons2grid` shapely'siz yol (Polygon/MultiPolygon/delik) + pyshp/fiona okuyucu |
@@ -236,6 +238,10 @@ pipeline_runner.py
 | 22 | UI'daki `shp_path` (maske) sessizce yok sayılıyordu | `geo_opti_trans` maskeyi her zaman sıfır yapıyordu | `prepare_unstable_mask` (MATLAB `prepareRefDem.m` lM kısmı) bağlandı; DEM'in %17'si bozukken RMSE 94,0 m → 1,06 m |
 | 23 | Shapefile okuyucu sessizce boş maske döndürüyordu | `_load_shapefile` `fiona` yoksa uyarı + `[]` döndürüyordu; `fiona` requirements'ta da yoktu | pyshp (saf Python) → fiona; ikisi de yoksa `ImportError`; poligon olmayan shapefile `ValueError` |
 | 24 | shapely'siz yol yalnızca ilk halkayı kullanıyordu | MultiPolygon'da `coordinates[0]` bir halka değil poligon; delikler yok sayılıyordu | even-odd ile tüm halkalar, MultiPolygon/GeometryCollection; shapely artık yalnızca hızlandırıcı. `shapely.vectorized` (2.1+ kaldırılıyor) yerine `shapely.contains_xy` |
+| 25 | **Köşe seçimi hep `0/2`** | `streamlit-drawable-canvas 0.13.0` (Fabric.js 6) nokta nesnesinin `type` değeri `"Circle"` (büyük harf); ayrıştırıcı yalnızca küçük harfli `circle/point/path` tanıyordu → hiç nokta bulamıyordu. Küçük harfli tipte bile merkezi `(left+r, top+r)` hesaplıyordu (gerçek: tıklama 300,200 → tahmin 299,208) | `shared/canvas_utils.py`: tip büyük/küçük harf duyarsız, merkez `left + (0.5−originX)·(2r+strokeWidth)·ölçek` (Fabric 6.9.1 ile doğrulandı). Eski ayrıştırıcı gerçek Fabric 6 çıktısında `[]` döndürüyor |
+| 26 | Dosya seçici sonucu arayüze ulaşmıyordu | (a) `_ZENITY_RESULTS` modül düzeyinde `{}` idi; Streamlit her rerun'da betiği yeni isim alanında çalıştırdığı için thread eski sözlüğe yazıyordu; (b) Stitch `text_input(key=…, value=…)`: sonuç `pair[...]`'a yazılıyor, widget eski değeriyle geri yazıyordu | (a) kalıcı `@st.cache_resource` deposu; (b) sonuç `session_state[widget_anahtarı]`'na widget oluşmadan önce yazılıyor. AppTest ile yeniden üretildi (eski: alan boş `''`) |
+| 27 | Seçici hataları sessizce yutuluyordu; Windows/macOS desteği yoktu | `except Exception: pass`; yalnızca `zenity` | `file_dialog.py`: zenity yoksa tkinter, ikisi de yoksa uyarı; iptal ≠ hata |
+| 28 | Logo ana başlıktaydı, 1,4 MB PNG her rerun'da gömülüyordu; çalışma klasörü için seçici yoktu | — | Logo kenar çubuğunun en üstünde (≤150 px, duyarlı, 300 px'e küçültülüp önbelleklenir: ~100 KB); “📂 Klasör Seç” butonu; başlık bandında metin başlık |
 | 20 | CI testleri hiç başarısız olmuyordu | `run_test()` istisnaları yakalayıp `results`'a yazıyor, `test_*` sarmalayıcıları pytest'e yansıtmıyordu (kasıtlı kırılan testte bile `8 passed`) | `conftest.py`'ye otomatik fixture: kaydedilen başarısızlıklar pytest'i başarısız eder (sabotajla doğrulandı) |
 
 ## 6. Açık Sorunlar / Sonraki Adımlar
@@ -286,6 +292,12 @@ pipeline_runner.py
 15. - [x] **`shapely`/`pyshp`:** `requirements.txt`'e eklendi (ikisi de hafif, GDAL getirmiyor). shapely yoksa
     `polygons2grid` numpy yoluna döner; pyshp (veya fiona) yoksa shapefile okunamaz ve `ImportError` verilir.
     Not: `fiona` bilerek seçilmedi — rasterio ile iki ayrı GDAL kopyası yüklemek sorun çıkarabiliyor.
+16. - [ ] **Köşe seçimi gerçek tarayıcıda elle denenmedi.** Ayrıştırıcı gerçek Fabric.js 6.9.1 çıktısıyla, arayüz
+    Streamlit `AppTest` ile (sahte dosya seçici) doğrulandı; canvas'ın tarayıcıdaki `background_image_fit`
+    ("contain") ölçek/ofseti (`result.background_fit`) kullanılmıyor. Canvas boyutu görüntüyle aynı orantıda
+    üretildiği için fark ≤1 px beklenir — gerçek bir KH-9 önizlemesinde köşe koordinatlarını bir kez kontrol edin.
+17. - [ ] **Dosya seçici yalnızca sunucu kullanıcının makinesindeyse anlamlı** (yerel pencere açar); uzak/Docker
+    çalıştırmada yol elle yazılmalı. `_dialog_store` süreç genelinde paylaşılır (tek kullanıcılı yerel kullanım varsayımı).
 
 ---
 
