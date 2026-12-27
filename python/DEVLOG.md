@@ -1,7 +1,7 @@
 # DEVLOG — Heximap Python Port
 
 > **Repo:** https://github.com/Ksatura/heximap/tree/master/python  
-> **Son güncelleme:** 2026-12-27 (`abd9c46` üzerine arayüz düzeltmeleri: köşe seçimi, dosya/klasör seçici, logo)
+> **Son güncelleme:** 2026-12-27 (`c23e770` üzerine: Stitch düğmesi ve sonuç gösterimi)
 
 ---
 
@@ -242,6 +242,9 @@ pipeline_runner.py
 | 26 | Dosya seçici sonucu arayüze ulaşmıyordu | (a) `_ZENITY_RESULTS` modül düzeyinde `{}` idi; Streamlit her rerun'da betiği yeni isim alanında çalıştırdığı için thread eski sözlüğe yazıyordu; (b) Stitch `text_input(key=…, value=…)`: sonuç `pair[...]`'a yazılıyor, widget eski değeriyle geri yazıyordu | (a) kalıcı `@st.cache_resource` deposu; (b) sonuç `session_state[widget_anahtarı]`'na widget oluşmadan önce yazılıyor. AppTest ile yeniden üretildi (eski: alan boş `''`) |
 | 27 | Seçici hataları sessizce yutuluyordu; Windows/macOS desteği yoktu | `except Exception: pass`; yalnızca `zenity` | `file_dialog.py`: zenity yoksa tkinter, ikisi de yoksa uyarı; iptal ≠ hata |
 | 28 | Logo ana başlıktaydı, 1,4 MB PNG her rerun'da gömülüyordu; çalışma klasörü için seçici yoktu | — | Logo kenar çubuğunun en üstünde (≤150 px, duyarlı, 300 px'e küçültülüp önbelleklenir: ~100 KB); “📂 Klasör Seç” butonu; başlık bandında metin başlık |
+| 29 | Stitch'i tek başına çalıştıracak düğme yoktu; tek "Pipeline'ı Çalıştır" düğmesi sayfanın en altındaydı ve doğrulama hataları da orada çıkıyordu | tek düğme + yan çubuk onay kutuları | ADIM 1 kutusunda **▶ Sadece Stitch'i Çalıştır** (hazır değilse devre dışı, nedeni yanında); yalnızca stitch adımını açar |
+| 30 | Pipeline sonuçları (başarı mesajı, DEM önizleme) çizildikten hemen sonra siliniyordu | sonuç bloğu `st.rerun()` ile bitiyordu; yeni çalıştırma sonuç alanını boşaltıyordu | `session_state["run_summary"]`; `_render_run_summary()` her çalıştırmada çizer (test: sonuç sonraki rerun'da da görünür) |
+| 31 | Yalnızca Stitch (veya Stitch+Extract) başarılı olsa bile "❌ Pipeline hata ile sonuçlandı" gösteriliyordu | başarı yalnızca Rasterize sonucuna bakıyordu | başarı = çalışan tüm adımların `done` olması; `.npz` yolları sonuçta listeleniyor |
 | 20 | CI testleri hiç başarısız olmuyordu | `run_test()` istisnaları yakalayıp `results`'a yazıyor, `test_*` sarmalayıcıları pytest'e yansıtmıyordu (kasıtlı kırılan testte bile `8 passed`) | `conftest.py`'ye otomatik fixture: kaydedilen başarısızlıklar pytest'i başarısız eder (sabotajla doğrulandı) |
 
 ## 6. Açık Sorunlar / Sonraki Adımlar

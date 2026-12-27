@@ -78,3 +78,64 @@ def test_app_file_pickers_and_sidebar(monkeypatch):
     at.button(key="fbtn_r_0").click().run()
     assert _settle(at, lambda: any("bulunamadı" in w.value for w in at.warning))
     assert not at.exception, [e.value for e in at.exception]
+
+
+def _ready_pair():
+    return {
+        "file_l": "/veri/DZB_001a.tif", "file_r": "/veri/DZB_001b.tif",
+        "corners_l": [[10, 20], [900, 800]], "corners_r": [[12, 22], [905, 810]],
+        "preview_l": None, "scale_l": 1.0, "preview_r": None, "scale_r": 1.0,
+        "canvas_ver_l": 0, "canvas_ver_r": 0,
+    }
+
+
+def test_stitch_only_button(monkeypatch):
+    """'Sadece Stitch'i Çalıştır': yalnızca ADIM 1 çalışır, .npz yolları listelenir,
+    başarılı bir Stitch artık 'hata ile sonuçlandı' göstermez."""
+    monkeypatch.syspath_prepend(str(PY_DIR))
+    monkeypatch.chdir(PY_DIR)
+    warnings.simplefilter("ignore")
+
+    import pipeline_runner as pr
+    calls = {"stitch": 0, "extract": 0}
+
+    def fake_stitch(params, log_cb=None, progress_cb=None):
+        calls["stitch"] += 1
+        return pr.RunResult(success=True,
+                            output={"npz_files": [Path("/veri/hex_001.npz")]})
+
+    def fake_extract(*a, **k):
+        calls["extract"] += 1
+        raise AssertionError("Extract çağrılmamalıydı")
+
+    monkeypatch.setattr(pr, "run_stitch", fake_stitch)
+    monkeypatch.setattr(pr, "run_extract", fake_extract)
+
+    # Eksik köşe → düğme devre dışı
+    at = AppTest.from_file(str(PY_DIR / "app.py"), default_timeout=90).run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.button(key="run_stitch_only").disabled, "hazır değilken etkin"
+
+    # Hazır kare → etkin; tıklayınca yalnızca Stitch çalışır
+    at = AppTest.from_file(str(PY_DIR / "app.py"), default_timeout=90)
+    at.session_state["pairs"] = [_ready_pair()]
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    btn = at.button(key="run_stitch_only")
+    assert not btn.disabled, "hazırken devre dışı"
+    btn.click().run()
+    assert _settle(at, lambda: calls["stitch"] == 1 and bool(at.success))
+
+    assert calls == {"stitch": 1, "extract": 0}, calls
+    assert any("/veri/hex_001.npz" in c.value for c in at.code), \
+        [c.value for c in at.code]
+    assert any("Tamamlandı: stitch" in m.value for m in at.success), \
+        [m.value for m in at.success]
+    assert not any("hata ile sonuçlandı" in e.value for e in at.error)
+    assert not at.exception, [e.value for e in at.exception]
+
+    # Sonuç, sonraki sıradan rerun'da KAYBOLMAMALI (eski hata: sonuçlar çizilip
+    # hemen ardından st.rerun() ile siliniyordu)
+    at.run()
+    assert any("/veri/hex_001.npz" in c.value for c in at.code), "sonuç rerun'da kayboldu"
+    assert any("Tamamlandı: stitch" in m.value for m in at.success)

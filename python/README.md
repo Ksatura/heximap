@@ -88,6 +88,16 @@ KH-9 her kareyi iki yarı (a/b) olarak tarar. Bu adım:
 **Giriş:** İki GeoTIFF (`.tif`) + her biri için 2 köşe noktası  
 **Çıkış:** Birleştirilmiş görüntü (`.npz`)
 
+**Nasıl çalıştırılır:**
+1. Kenar çubuğunda dosyaları seçin (📂), **🔍 Önizleme Yükle**'ye basın ve her görüntüde 2 köşeye tıklayın
+   (1. tıklama üst-sol, 2. tıklama alt-sağ). Kare için "✓ Kare 1 hazır" görünmelidir.
+2. ADIM 1 kutusunun altındaki **▶ Sadece Stitch'i Çalıştır** düğmesine basın (kare hazır değilse devre dışıdır).
+   Tüm pipeline için sayfanın en altındaki **▶ Pipeline'ı Çalıştır** düğmesini kullanın; hangi adımların
+   çalışacağını kenar çubuğundaki onay kutuları belirler.
+3. İlerleme sayfanın altındaki **📋 Log** bölümünde akar. Bitince `.npz` yolları Log'un altında listelenir.
+
+> `.npz` dosyaları **çalışma klasörüne değil, sol GeoTIFF'in bulunduğu klasöre** yazılır.
+
 ### Adım 2 — Extract
 Stereo görüntü çiftinden disparity haritası ve ham nokta bulutu üretir:
 - Görüntüleri `Transform` matrisi ile hizalar

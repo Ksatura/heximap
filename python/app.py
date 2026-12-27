@@ -900,6 +900,32 @@ for pi, pair in enumerate(pairs):
 
     st.markdown('</div>', unsafe_allow_html=True)
 
+# ── Yalnızca Stitch'i çalıştır ─────────────────────────────────────────────
+def _pair_ready(p: dict) -> bool:
+    return bool(p["file_l"] and p["file_r"]
+                and len(p["corners_l"]) == 2 and len(p["corners_r"]) == 2)
+
+
+_stitch_ready = all(_pair_ready(p) for p in pairs)
+_sb_col, _si_col = st.columns([2, 5])
+with _sb_col:
+    run_stitch_only = st.button(
+        "▶ Sadece Stitch'i Çalıştır", key="run_stitch_only",
+        disabled=st.session_state["pipeline_running"] or not _stitch_ready,
+        use_container_width=True,
+        help="Yalnızca ADIM 1'i çalıştırır; Extract/Georef/Rasterize atlanır.",
+    )
+with _si_col:
+    if not _stitch_ready:
+        st.caption("Tüm kareler için iki dosya ve (sol/sağ) 2'şer köşe seçildiğinde "
+                   "etkinleşir.")
+    elif run_stitch_only:
+        st.info("⏳ Stitch çalışıyor — ilerleme ve log sayfanın altındaki "
+                "**📋 Log** bölümünde.")
+    else:
+        st.caption("Çıktı (.npz) dosyaları **girdi GeoTIFF'lerin klasörüne** yazılır; "
+                   "tam yollar işlem bitince Log'un altında listelenir.")
+
 st.markdown('</div>', unsafe_allow_html=True)
 
 
@@ -1155,6 +1181,52 @@ st.caption(
 st.markdown('</div>', unsafe_allow_html=True)
 
 
+def _render_run_summary(placeholder) -> None:
+    """Son çalıştırmanın özetini (npz listesi, durum, DEM önizleme) çizer."""
+    sm = st.session_state.get("run_summary")
+    if not sm:
+        return
+    toast_msg = sm.pop("toast", None)          # toast yalnızca bir kez gösterilir
+    if toast_msg:
+        st.toast(toast_msg)
+    with placeholder.container():
+        if sm.get("npz"):
+            st.markdown("#### 🧩 Stitch çıktıları (.npz)")
+            st.code("\n".join(sm["npz"]), language=None)
+            st.caption("Bu yolları ADIM 2'deki .npz kutusuna yapıştırabilirsiniz; "
+                       "Stitch + Extract birlikte çalıştırılırsa otomatik aktarılır.")
+        if sm["status"] != "ok":
+            st.error("❌ Pipeline hata ile sonuçlandı. Log'u inceleyin.")
+        elif sm.get("full"):
+            st.success("✅ Pipeline başarıyla tamamlandı!")
+            dem_path = sm.get("dem")
+            if dem_path and Path(dem_path).exists():
+                st.markdown("#### 🗺️ DEM Önizleme")
+                try:
+                    import rasterio
+                    import matplotlib.pyplot as plt
+                    import numpy as np
+                    with rasterio.open(str(dem_path)) as src:
+                        dem = src.read(1)
+                        nd  = src.nodata
+                    if nd is not None:
+                        dem = np.where(dem == nd, np.nan, dem)
+                    fig, ax = plt.subplots(figsize=(10, 5), facecolor="#060e14")
+                    ax.set_facecolor("#060e14")
+                    im = ax.imshow(dem, cmap="terrain", aspect="auto")
+                    plt.colorbar(im, ax=ax, label="Yükseklik (m)", shrink=0.8)
+                    ax.set_title("DEM Çıktısı", color="#2dd4bf", fontsize=12)
+                    ax.tick_params(colors="#94a3b8")
+                    for sp in ax.spines.values():
+                        sp.set_edgecolor("#1e3448")
+                    st.pyplot(fig)
+                    plt.close(fig)
+                except Exception as e:
+                    st.info(f"DEM kaydedildi: `{dem_path}`\nÖnizleme hatası: {e}")
+        else:
+            st.success("✅ Tamamlandı: " + ", ".join(sm["steps"]))
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # PIPELINE ÇALIŞTIRMA
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1178,6 +1250,11 @@ st.markdown("#### 📋 Log")
 log_placeholder      = st.empty()
 progress_placeholder = st.empty()
 output_placeholder   = st.empty()
+
+if run_stitch_only and not st.session_state["pipeline_running"]:
+    run_btn = True
+    run_stitch_cb, run_extract_cb, run_georef_cb, run_rasterize_cb = (
+        True, False, False, False)
 
 if run_btn and not st.session_state["pipeline_running"]:
 
@@ -1352,6 +1429,7 @@ if run_btn and not st.session_state["pipeline_running"]:
                         all_npz.extend(r.output.get("npz_files", []))
 
                 results["stitch"] = True
+                results["stitch_npz"] = [str(p) for p in all_npz]
                 log_q.put(("log",
                     f"Stitch adımı başarıyla tamamlandı. "
                     f"({len(stitch_pairs)} kare)"))
@@ -1511,43 +1589,33 @@ if run_btn and not st.session_state["pipeline_running"]:
     st.session_state["pipeline_running"] = False
     progress_bar.progress(100, text="Tamamlandı")
 
-    # ── Sonuç gösterimi ────────────────────────────────────────────────────
+    # ── Sonuç özeti: session_state'e yaz, sayfa sonunda HER çalıştırmada çizilir ──
+    # (Eskiden sonuçlar burada çizilip hemen ardından st.rerun() çağrıldığı için
+    #  anında siliniyordu.)
+    _states   = st.session_state["step_states"]
+    _all_done = bool(active_steps) and all(
+        _states.get(s) == "done" for s in active_steps)
     ras = final_results.get("rasterize")
-    if ras and hasattr(ras, "success") and ras.success:
-        st.success("✅ Pipeline başarıyla tamamlandı!")
-        dem_path = ras.output.get("dem_path")
-        if dem_path and Path(str(dem_path)).exists():
-            with output_placeholder.container():
-                st.markdown("#### 🗺️ DEM Önizleme")
-                try:
-                    import rasterio
-                    import matplotlib.pyplot as plt
-                    import numpy as np
-                    with rasterio.open(str(dem_path)) as src:
-                        dem = src.read(1)
-                        nd  = src.nodata
-                    if nd is not None:
-                        dem = np.where(dem == nd, np.nan, dem)
-                    fig, ax = plt.subplots(figsize=(10, 5), facecolor="#060e14")
-                    ax.set_facecolor("#060e14")
-                    im = ax.imshow(dem, cmap="terrain", aspect="auto")
-                    plt.colorbar(im, ax=ax, label="Yükseklik (m)", shrink=0.8)
-                    ax.set_title("DEM Çıktısı", color="#2dd4bf", fontsize=12)
-                    ax.tick_params(colors="#94a3b8")
-                    for sp in ax.spines.values():
-                        sp.set_edgecolor("#1e3448")
-                    st.pyplot(fig)
-                    plt.close(fig)
-                except Exception as e:
-                    st.info(f"DEM kaydedildi: `{dem_path}`\nÖnizleme hatası: {e}")
-    else:
-        st.error("❌ Pipeline hata ile sonuçlandı. Log'u inceleyin.")
+    _ras_ok = bool(ras and hasattr(ras, "success") and ras.success)
+    _dem_path = None
+    if _ras_ok:
+        _dem_path = str(ras.output.get("dem_path") or "") or None
+    st.session_state["run_summary"] = {
+        "status": "ok" if (_ras_ok or _all_done) else "error",
+        "steps":  list(active_steps),
+        "npz":    list(final_results.get("stitch_npz") or []),
+        "dem":    _dem_path,
+        "full":   _ras_ok,
+        "toast":  ("✅ Tamamlandı: " + ", ".join(active_steps))
+                  if (_ras_ok or _all_done) else "❌ Hata — Log'u inceleyin",
+    }
 
     _log_widget(log_placeholder)
     st.rerun()
 
 if not st.session_state["pipeline_running"]:
     _log_widget(log_placeholder)
+    _render_run_summary(output_placeholder)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
