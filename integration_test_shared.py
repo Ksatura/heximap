@@ -783,6 +783,154 @@ def _t6d_tk_script():
 
 
 # ===========================================================================
+# TEST 6e — corner_gcps: köşe koordinatları → coğrafi SpatialTrans
+# ===========================================================================
+# MATLAB eğitim videosundaki iletişim kutusunun değerleri (DZB1211-500032L005):
+#   NW 30.662/82.274, NE 30.529/83.506, SE 28.409/83.186, SW 28.542/81.98
+_MATLAB_DIALOG = ["30.662", "82.274", "30.529", "83.506",
+                  "28.409", "83.186", "28.542", "81.98"]
+
+
+def test_corner_gcps():
+    section("TEST 6e · corner_gcps (köşe koordinatları → SpatialTrans)")
+    run_test("giriş ayrıştırma: virgül, boş, sayı değil, aralık dışı", _t6e_parse)
+    run_test("MATLAB iletişim kutusu değerleri geçerli; yer değiştirmiş köşeler reddedilir",
+             _t6e_footprint)
+    run_test("SpatialTrans: köşeler doğru eşleşir (sol-üst↔NE … sol kenar=kuzey)",
+             _t6e_transform)
+    run_test("sti_stitch._save_result CornerGCPs + SpatialTrans yazar", _t6e_save)
+    run_test("run_stitch köşe koordinatını sti_stitch'e (4,2) olarak iletir",
+             _t6e_run_stitch)
+    run_test("run_extract köşe koordinatı olmayan .npz'yi açık hatayla reddeder",
+             _t6e_extract_requires)
+
+
+def _t6e_parse():
+    from corner_gcps import parse_corner_values
+    vals, errs = parse_corner_values(["30,662", "82.274"] + _MATLAB_DIALOG[2:])
+    assert errs == [] and abs(vals[0] - 30.662) < 1e-12, (vals, errs)
+    _, errs = parse_corner_values([""] * 8)
+    assert len(errs) == 8 and "NW Enlem" in errs[0], errs
+    _, errs = parse_corner_values(["abc"] + _MATLAB_DIALOG[1:])
+    assert len(errs) == 1 and "sayı değil" in errs[0], errs
+    _, errs = parse_corner_values(["95"] + _MATLAB_DIALOG[1:])      # enlem > 90
+    assert len(errs) == 1 and "±90" in errs[0], errs
+    _, errs = parse_corner_values(_MATLAB_DIALOG[:1] + ["200"] + _MATLAB_DIALOG[2:])
+    assert len(errs) == 1 and "±180" in errs[0], errs
+    _, errs = parse_corner_values(_MATLAB_DIALOG[:7])
+    assert errs and "8 değer" in errs[0], errs
+    return "ok"
+
+
+def _t6e_footprint():
+    from corner_gcps import parse_corner_values, check_footprint
+    vals, _ = parse_corner_values(_MATLAB_DIALOG)
+    assert check_footprint(vals) == [], check_footprint(vals)
+    swapped = [vals[6], vals[7], vals[4], vals[5], vals[2], vals[3], vals[0], vals[1]]
+    assert check_footprint(swapped), "kuzey/güney yer değiştirmesi yakalanmadı"
+    lon_swap = [vals[0], vals[3], vals[2], vals[1], vals[4], vals[7], vals[6], vals[5]]
+    assert check_footprint(lon_swap), "doğu/batı yer değiştirmesi yakalanmadı"
+    tiny = [30.0, 82.0, 30.0, 82.001, 29.999, 82.001, 29.999, 82.0]
+    assert check_footprint(tiny), "çok küçük kare yakalanmadı"
+    return "ok"
+
+
+def _t6e_transform():
+    from corner_gcps import (parse_corner_values, corners_to_array,
+                             spatial_transform_from_corners, corner_residual_deg)
+    vals, _ = parse_corner_values(_MATLAB_DIALOG)
+    corners = corners_to_array(vals)                  # [NE, SE, SW, NW] (lon, lat)
+    h, w = 20000, 40000
+    T = spatial_transform_from_corners(corners, (h, w))
+    assert T.shape == (3, 3) and np.allclose(T[2], [0, 0, 1])
+    # [x, -y, 1] → [lon, lat, 1]: sol-üst NE, sağ-üst SE, sağ-alt SW, sol-alt NW
+    for (x, y), name, expected in (((1, 1), "NE", corners[0]), ((w, 1), "SE", corners[1]),
+                                   ((w, h), "SW", corners[2]), ((1, h), "NW", corners[3])):
+        got = (T @ np.array([x, -y, 1.0]))[:2]
+        assert np.max(np.abs(got - expected)) < 0.02, f"{name}: {got} != {expected}"
+    res = corner_residual_deg(T, corners, (h, w))
+    assert res < 0.02, f"köşe artığı {res:.4f}°"
+    # Tam paralelkenar: artık sıfır olmalı
+    par = np.array([[10.0, 40.0], [10.0, 38.0], [8.0, 38.0], [8.0, 40.0]])
+    Tp = spatial_transform_from_corners(par, (1000, 500))
+    assert corner_residual_deg(Tp, par, (1000, 500)) < 1e-9
+    return f"artık={res:.4f}°"
+
+
+def _t6e_save():
+    sys.path.insert(0, str(REPO_ROOT / "python" / "1_stitch"))
+    import importlib
+    sti = importlib.import_module("sti_stitch")
+    from corner_gcps import parse_corner_values, corners_to_array
+    vals, _ = parse_corner_values(_MATLAB_DIALOG)
+    corners = corners_to_array(vals)
+    with tempfile.TemporaryDirectory() as d:
+        img = np.zeros((300, 200), dtype=np.uint8)
+        sti._save_result(Path(d) / "a.npz", img, {"filename": "a_a.tif"},
+                         np.eye(4), corners)
+        z = np.load(Path(d) / "a.npz", allow_pickle=True)
+        assert z["CornerGCPs"].shape == (4, 2) and np.allclose(z["CornerGCPs"], corners)
+        assert z["SpatialTrans"].shape == (3, 3)
+        got = (z["SpatialTrans"] @ np.array([1, -1, 1.0]))[:2]      # sol-üst = NE
+        assert np.max(np.abs(got - corners[0])) < 0.02, got
+        sti._save_result(Path(d) / "b.npz", img, {"filename": "a_a.tif"}, np.eye(4))
+        z2 = np.load(Path(d) / "b.npz", allow_pickle=True)
+        assert "SpatialTrans" not in z2.files and "CornerGCPs" not in z2.files
+    return "ok"
+
+
+def _t6e_run_stitch():
+    sys.path.insert(0, str(REPO_ROOT / "python"))
+    import pipeline_runner as pr
+    from corner_gcps import parse_corner_values, corners_to_array
+    seen = {}
+
+    class _Fake:
+        @staticmethod
+        def sti_stitch(**kw):
+            seen.update(kw)
+            return str(Path(kw["path"]) / "x.npz")
+
+    old = pr._load
+    pr._load = lambda pkg, mod: _Fake
+    try:
+        base = {"file_l": "/veri/DZB_a.tif", "file_r": "/veri/DZB_b.tif",
+                "corners_l": [[1, 2], [3, 4]], "corners_r": [[1, 2], [3, 4]]}
+        res = pr.run_stitch(dict(base, corner_gcps=_MATLAB_DIALOG))
+        assert res.success, res.error
+        vals, _ = parse_corner_values(_MATLAB_DIALOG)
+        assert np.allclose(seen["corner_gcps"], corners_to_array(vals)), seen["corner_gcps"]
+        assert "corner_gcps" in seen and "path" in seen
+
+        bad = pr.run_stitch(dict(base, corner_gcps=["x"] * 8))
+        assert not bad.success and "Köşe koordinatları geçersiz" in bad.error, bad.error
+
+        seen.clear()
+        res = pr.run_stitch(base)                       # verilmezse: uyarı, devam
+        assert res.success and seen["corner_gcps"] is None
+    finally:
+        pr._load = old
+    return "ok"
+
+
+def _t6e_extract_requires():
+    sys.path.insert(0, str(REPO_ROOT / "python"))
+    import pipeline_runner as pr
+    with tempfile.TemporaryDirectory() as d:
+        files = []
+        for i in range(2):
+            f = Path(d) / f"f{i}.npz"
+            np.savez_compressed(str(f), Image=np.zeros((50, 50), np.uint8),
+                                Transform=np.eye(4))      # CornerGCPs/SpatialTrans yok
+            files.append(f)
+        res = pr.run_extract({"hex_files": files, "roi_ids": [], "resolution": "1/4",
+                              "block_size": 7, "save_path": d})
+    assert not res.success, "köşe koordinatı olmadan Extract çalıştı"
+    assert "köşe koordinatı" in res.error and "f0.npz" in res.error, res.error
+    return "açık hata"
+
+
+# ===========================================================================
 # TEST 7 — shift_dem
 # ===========================================================================
 def test_shift_dem():
@@ -1041,6 +1189,7 @@ def main():
     test_polygons2grid_accuracy()
     test_canvas_utils()
     test_file_dialog()
+    test_corner_gcps()
     test_shift_dem()
     test_read_geotiff_region()
     test_check_input()

@@ -1,7 +1,7 @@
 # DEVLOG — Heximap Python Port
 
 > **Repo:** https://github.com/Ksatura/heximap/tree/master/python  
-> **Son güncelleme:** 2026-12-27 (`c23e770` üzerine: Stitch düğmesi ve sonuç gösterimi)
+> **Son güncelleme:** 2026-12-27 (`d75b793` üzerine: köşe koordinatları + Extract düğmesi)
 
 ---
 
@@ -245,6 +245,9 @@ pipeline_runner.py
 | 29 | Stitch'i tek başına çalıştıracak düğme yoktu; tek "Pipeline'ı Çalıştır" düğmesi sayfanın en altındaydı ve doğrulama hataları da orada çıkıyordu | tek düğme + yan çubuk onay kutuları | ADIM 1 kutusunda **▶ Sadece Stitch'i Çalıştır** (hazır değilse devre dışı, nedeni yanında); yalnızca stitch adımını açar |
 | 30 | Pipeline sonuçları (başarı mesajı, DEM önizleme) çizildikten hemen sonra siliniyordu | sonuç bloğu `st.rerun()` ile bitiyordu; yeni çalıştırma sonuç alanını boşaltıyordu | `session_state["run_summary"]`; `_render_run_summary()` her çalıştırmada çizer (test: sonuç sonraki rerun'da da görünür) |
 | 31 | Yalnızca Stitch (veya Stitch+Extract) başarılı olsa bile "❌ Pipeline hata ile sonuçlandı" gösteriliyordu | başarı yalnızca Rasterize sonucuna bakıyordu | başarı = çalışan tüm adımların `done` olması; `.npz` yolları sonuçta listeleniyor |
+| 32 | **Extract yanlış `SpatialTrans` kullanıyordu** | `run_extract` stitch'in `Transform`'unu (yarılar arası birleştirme dönüşümü, coğrafi DEĞİL) `SpatialTrans` diye `ext_sort_images` ve `_find_overlap`'e veriyordu. MATLAB'da `SpatialTrans` köşe koordinatlarından (extControlPoints.m) hesaplanan görüntü→enlem/boylam dönüşümüdür; sol/sağ sırasını ve iki karenin örtüşmesini belirler | Köşe koordinatları Stitch'te girilir, `.npz`'ye `CornerGCPs` + coğrafi `SpatialTrans` yazılır (`shared/corner_gcps.py`); Extract bunlar yoksa açık hatayla durur (eski sessiz davranış kaldırıldı) |
+| 33 | Köşe koordinatları arayüzde yoktu | MATLAB bunları iletişim kutusuyla soruyordu; Python portunda `compute_spatial_transform` yazılmış ama bağlanmamıştı | ADIM 1'de kare başına NW/NE/SE/SW enlem-boylam alanları (virgül kabul, aralık ve dörtgen denetimi); geçerli değilse Stitch düğmeleri devre dışı |
+| 34 | Extract'ı tek başına çalıştıran düğme yoktu | — | **▶ Sadece Extract'ı Çalıştır** + “📥 Son Stitch çıktılarını kullan” kısayolu |
 | 20 | CI testleri hiç başarısız olmuyordu | `run_test()` istisnaları yakalayıp `results`'a yazıyor, `test_*` sarmalayıcıları pytest'e yansıtmıyordu (kasıtlı kırılan testte bile `8 passed`) | `conftest.py`'ye otomatik fixture: kaydedilen başarısızlıklar pytest'i başarısız eder (sabotajla doğrulandı) |
 
 ## 6. Açık Sorunlar / Sonraki Adımlar
@@ -301,6 +304,19 @@ pipeline_runner.py
     üretildiği için fark ≤1 px beklenir — gerçek bir KH-9 önizlemesinde köşe koordinatlarını bir kez kontrol edin.
 17. - [ ] **Dosya seçici yalnızca sunucu kullanıcının makinesindeyse anlamlı** (yerel pencere açar); uzak/Docker
     çalıştırmada yol elle yazılmalı. `_dialog_store` süreç genelinde paylaşılır (tek kullanıcılı yerel kullanım varsayımı).
+18. - [ ] **[SIRADAKİ İŞ] Otomatik GCP (MATLAB `geoControlPoints.m` automatic):** MATLAB, GCP'leri elle girmeden üretir:
+    (1) örnek görüntü noktalarını `SpatialTrans` ile enlem/boylama çevirip `absor(...,'doScale')` ile kaba dönüşüm,
+    (2) triangüle DEM'i referans DEM ile anahtar nokta/tanımlayıcı (6 ölçek) + RANSAC ile eşleştirip GCP'leri iyileştirir.
+    Python'da şu an yalnızca elle GCP var. Aşama 1 mümkün; aşama 2 büyük bir port. Aşama 1'den önce
+    `ext_disparity._compute_image_points` çıktısının pencere-göreli mi mutlak mı olduğu doğrulanmalı (MATLAB `Window` ofseti ekler).
+19. - [ ] **Köşe → dönüşüm varsayımları:** sol kenar = kuzey (MATLAB ile aynı); Python afin uyumu kullanır, MATLAB
+    nonreflective similarity. USGS örnek değerlerinde (DZB1211-500032L005) köşe artığı 0,0065° (~700 m): metaverinin kendisi
+    kusurlu, GCP olarak ±km doğruluk beklenmeli.
+20. - [ ] **`_find_overlap` eksen-hizalı kutu kesişimi kullanıyor** (MATLAB `polybool` ile çokgen kesişimi). Döndürülmüş
+    kareler için örtüşme biraz fazla tahmin edilebilir; `shapely` artık mevcut, çokgen kesişimine geçilebilir.
+21. - [ ] **Eski `.npz` dosyaları** (köşe koordinatı olmadan üretilenler) Extract'ta reddedilir; Stitch'i koordinatlarla
+    yeniden çalıştırın. Ayrıca `run_extract` K/P matrisleri yoksa `ImagePoints`'i 'triangüle' diye kullanıyor (log'da
+    “Triangulasyon atlandı”) — Georef için anlamsız; bu satırı gördüğünüzde bildirin (#5).
 
 ---
 

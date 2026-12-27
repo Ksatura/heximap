@@ -48,6 +48,8 @@ from typing import Any
 import streamlit as st
 
 from shared.canvas_utils import parse_canvas_points
+from shared.corner_gcps import (
+    CORNER_NAMES, FIELD_LABELS, check_footprint, parse_corner_values)
 from shared.file_dialog import run_file_dialog
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -181,6 +183,16 @@ _PAIR_TEMPLATE: dict[str, Any] = {
     "canvas_ver_l": 0,
     "canvas_ver_r": 0,
 }
+
+def _corner_vals(p: dict):
+    """Karenin köşe koordinatları: (8 float | None, hata listesi). MATLAB sırası."""
+    vals, errs = parse_corner_values(p.get("corner_gcps") or [""] * 8)
+    if vals is not None:
+        errs = check_footprint(vals)
+        if errs:
+            vals = None
+    return vals, errs
+
 
 _defaults: dict[str, Any] = {
     "pairs":            [dict(_PAIR_TEMPLATE)],
@@ -694,7 +706,7 @@ for pi, pair in enumerate(pairs):
             pairs.pop(pi)
             # indeksler kaydığı için eski dosya-yolu widget durumları geçersiz
             for _k in [k for k in st.session_state
-                       if str(k).startswith(("finp_l_", "finp_r_"))]:
+                       if str(k).startswith(("finp_l_", "finp_r_", "cg_"))]:
                 del st.session_state[_k]
             st.rerun()
 
@@ -886,12 +898,45 @@ for pi, pair in enumerate(pairs):
                 except json.JSONDecodeError:
                     st.error("Geçersiz JSON")
 
+    # ── Köşe koordinatları (USGS EarthExplorer) ─────────────────────────────
+    pair.setdefault("corner_gcps", [""] * 8)
+    if len(pair["corner_gcps"]) != 8:
+        pair["corner_gcps"] = [""] * 8
+    _cvals, _cerrs = _corner_vals(pair)
+    with st.expander("📍 Köşe koordinatları — USGS EarthExplorer meta verisi (zorunlu)",
+                     expanded=_cvals is None):
+        st.caption(
+            "Görüntünün EarthExplorer **Metadata** sayfasındaki NW/NE/SE/SW köşe "
+            "enlem-boylamları (ondalık derece; ',' veya '.' kabul edilir). Hexagon "
+            "karesi **sol kenar = kuzey** olacak şekilde taranmış varsayılır. Bu "
+            "bilgi, Extract'ta sol/sağ sırasını ve iki karenin örtüşme bölgesini "
+            "belirler.")
+        for _ci in range(len(CORNER_NAMES)):
+            _c1, _c2 = st.columns(2)
+            for _k, _col in enumerate((_c1, _c2)):
+                _idx = _ci * 2 + _k
+                _wkey = f"cg_{pi}_{_idx}"
+                st.session_state.setdefault(_wkey, pair["corner_gcps"][_idx])
+                with _col:
+                    _new = st.text_input(FIELD_LABELS[_idx], key=_wkey,
+                                         placeholder="örn. 30.662" if _k == 0 else "örn. 82.274")
+                if _new != pair["corner_gcps"][_idx]:
+                    pair["corner_gcps"][_idx] = _new
+        _cvals, _cerrs = _corner_vals(pair)
+        if _cvals is not None:
+            st.caption("✓ Köşe koordinatları geçerli.")
+        elif any(str(v).strip() for v in pair["corner_gcps"]):
+            for _e in _cerrs:
+                st.error(_e)
+
     # ── Kare özet durumu ───────────────────────────────────────────────────
     nl, nr = len(pair["corners_l"]), len(pair["corners_r"])
-    if nl == 2 and nr == 2 and pair["file_l"] and pair["file_r"]:
+    if nl == 2 and nr == 2 and pair["file_l"] and pair["file_r"] and _cvals is not None:
         st.success(f"✓ Kare {pi + 1} hazır")
     else:
         missing = []
+        if _cvals is None:
+            missing.append("köşe koordinatları")
         if not pair["file_l"]: missing.append("sol dosya")
         if not pair["file_r"]: missing.append("sağ dosya")
         if nl < 2:            missing.append(f"sol köşeler ({nl}/2)")
@@ -903,7 +948,8 @@ for pi, pair in enumerate(pairs):
 # ── Yalnızca Stitch'i çalıştır ─────────────────────────────────────────────
 def _pair_ready(p: dict) -> bool:
     return bool(p["file_l"] and p["file_r"]
-                and len(p["corners_l"]) == 2 and len(p["corners_r"]) == 2)
+                and len(p["corners_l"]) == 2 and len(p["corners_r"]) == 2
+                and _corner_vals(p)[0] is not None)
 
 
 _stitch_ready = all(_pair_ready(p) for p in pairs)
@@ -917,8 +963,8 @@ with _sb_col:
     )
 with _si_col:
     if not _stitch_ready:
-        st.caption("Tüm kareler için iki dosya ve (sol/sağ) 2'şer köşe seçildiğinde "
-                   "etkinleşir.")
+        st.caption("Tüm kareler için iki dosya, (sol/sağ) 2'şer köşe ve geçerli köşe "
+                   "koordinatları girildiğinde etkinleşir.")
     elif run_stitch_only:
         st.info("⏳ Stitch çalışıyor — ilerleme ve log sayfanın altındaki "
                 "**📋 Log** bölümünde.")
@@ -948,6 +994,34 @@ with ex_c1:
     )
 with ex_c2:
     st.info(f"Çözünürlük: **{resolution}** · Blok: **{block_size}** (sidebar)")
+
+# ── Yalnızca Extract'ı çalıştır ────────────────────────────────────────────
+_npz_prev = (st.session_state.get("run_summary") or {}).get("npz") or []
+_xb_col, _xi_col = st.columns([2, 5])
+with _xb_col:
+    run_extract_only = st.button(
+        "▶ Sadece Extract'ı Çalıştır", key="run_extract_only",
+        disabled=st.session_state["pipeline_running"]
+                 or not (hex_files_raw or "").strip(),
+        use_container_width=True,
+        help="Yalnızca ADIM 2'yi çalıştırır; Stitch/Georef/Rasterize atlanır.",
+    )
+with _xi_col:
+    if run_extract_only:
+        st.info("⏳ Extract çalışıyor — ilerleme ve log sayfanın altındaki "
+                "**📋 Log** bölümünde.")
+    elif not (hex_files_raw or "").strip():
+        if _npz_prev:
+            st.button(
+                "📥 Son Stitch çıktılarını kullan", key="use_last_npz",
+                on_click=lambda: st.session_state.__setitem__(
+                    "hex_files_raw", "\n".join(_npz_prev)),
+            )
+        else:
+            st.caption("Yukarıya en az iki .npz yolu girin (Stitch çıktıları).")
+    else:
+        st.caption("Bu .npz dosyaları köşe koordinatı içermelidir (ADIM 1'de girilir); "
+                   "yoksa Extract açık bir hata verir.")
 st.markdown('</div>', unsafe_allow_html=True)
 
 
@@ -1256,6 +1330,11 @@ if run_stitch_only and not st.session_state["pipeline_running"]:
     run_stitch_cb, run_extract_cb, run_georef_cb, run_rasterize_cb = (
         True, False, False, False)
 
+if run_extract_only and not st.session_state["pipeline_running"]:
+    run_btn = True
+    run_stitch_cb, run_extract_cb, run_georef_cb, run_rasterize_cb = (
+        False, True, False, False)
+
 if run_btn and not st.session_state["pipeline_running"]:
 
     # ── Doğrulama ──────────────────────────────────────────────────────────
@@ -1272,6 +1351,10 @@ if run_btn and not st.session_state["pipeline_running"]:
             if len(p["corners_r"]) != 2:
                 errors.append(
                     f"Kare {i+1}: sağ için 2 köşe gerekli ({len(p['corners_r'])}/2).")
+            _cv, _ce = _corner_vals(p)
+            if _cv is None:
+                errors.append(f"Kare {i+1}: köşe koordinatları eksik/geçersiz — "
+                              + (" ".join(_ce) if _ce else ""))
     if run_georef_cb and not st.session_state.get("ref_path"):
         errors.append("Referans DEM yolu girilmedi.")
     if run_georef_cb:
@@ -1307,6 +1390,7 @@ if run_btn and not st.session_state["pipeline_running"]:
             "file_r":    p["file_r"],
             "corners_l": p["corners_l"],
             "corners_r": p["corners_r"],
+            "corner_gcps": _corner_vals(p)[0],
         }
         for p in pairs
     ]

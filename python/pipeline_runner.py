@@ -118,6 +118,10 @@ def run_stitch(
         file_r    (str | Path) : sağ yarı GeoTIFF yolu
         corners_l (list)       : sol görüntü köşe koordinatları
         corners_r (list)       : sağ görüntü köşe koordinatları
+        corner_gcps (list[8])  : karenin USGS köşe koordinatları
+                                 [NW_enlem, NW_boylam, NE_enlem, NE_boylam,
+                                  SE_enlem, SE_boylam, SW_enlem, SW_boylam]
+                                 Verilmezse .npz coğrafi bilgi içermez ve Extract çalışmaz.
         — sti_stitch() imzasındaki diğer kwargs buraya eklenebilir —
     """
     def _log(msg: str) -> None:
@@ -150,6 +154,21 @@ def run_stitch(
         corners_l = _to_two_point(params["corners_l"])
         corners_r = _to_two_point(params["corners_r"])
 
+        # Köşe koordinatları (coğrafi SpatialTrans için)
+        from shared.corner_gcps import (
+            parse_corner_values, check_footprint, corners_to_array)
+        corner_arr = None
+        if params.get("corner_gcps") is not None:
+            _vals, _errs = parse_corner_values(params["corner_gcps"])
+            if _vals is not None:
+                _errs = check_footprint(_vals)
+            if _errs:
+                raise ValueError("Köşe koordinatları geçersiz: " + " ".join(_errs))
+            corner_arr = corners_to_array(_vals)
+        else:
+            _log("  UYARI: köşe koordinatı verilmedi → .npz coğrafi bilgi içermeyecek; "
+                 "Extract adımı bu dosyayla çalışmaz.")
+
         # path ve file_l/file_r'yi ayır
         # sti_stitch'te path = görüntülerin bulunduğu klasör (çıktı klasörü değil)
         file_l_path = Path(params["file_l"])
@@ -165,8 +184,10 @@ def run_stitch(
             file_r    = file_r_path.name,
             corners_l = corners_l,
             corners_r = corners_r,
+            corner_gcps = corner_arr,
             **{k: v for k, v in params.items()
-               if k not in ("path", "file_l", "file_r", "corners_l", "corners_r")},
+               if k not in ("path", "file_l", "file_r", "corners_l", "corners_r",
+                            "corner_gcps")},
         )
 
         # ── .npz yolunu bul ──────────────────────────────────────────────
@@ -289,6 +310,7 @@ def run_extract(
         # .npz dosyaları bu dict yapısını allow_pickle=True ile içeriyor.
         _prog(1, TOTAL, f".npz yükleniyor ({len(hex_files)} dosya)")
         mat_objects = []
+        missing_geo: list = []
         for f in hex_files:
             raw = np.load(f, allow_pickle=True)
             # .npz içindeki anahtarlar: 'Image', 'SpatialTrans' ve diğerleri
@@ -300,33 +322,23 @@ def run_extract(
                 if val.ndim == 0:
                     val = val.item()
                 mat_obj[key] = val
-            # .npz "Transform" key'ini ext_sort_images/ext_read_image'in
-            # beklediği "SpatialTrans" adıyla eşitle.
-            # MATLAB (4,4) homogeneous → Python ext_sort_images (3,3) bekler:
-            #   [R t]      [a b tx]
-            #   [0 1]  →   [c d ty]   (sol-üst 3x3 blok, son satır/sütun atılır)
-            #              [0 0  1]
-            if "Transform" in mat_obj and "SpatialTrans" not in mat_obj:
-                T_raw = np.array(mat_obj["Transform"])
-                if T_raw.shape == (4, 4):
-                    # (4,4) MATLAB homojen → (3,3): sadece [0:2, 0:2] + son sütun/satır
-                    # Hexagon affin: x,y düzleminde → satır/sütun 2 (z) atılır
-                    # Sıra: [x_col, y_col, t_col] → [0,1,3] index
-                    T33 = np.zeros((3, 3))
-                    T33[0:2, 0:2] = T_raw[0:2, 0:2]   # 2x2 rotasyon/ölçek
-                    T33[0:2, 2]   = T_raw[0:2, 3]      # tx, ty (son sütun)
-                    T33[2, 2]     = 1.0
-                    mat_obj["SpatialTrans"] = T33
-                    _log(f"  Transform (4,4)→(3,3) dönüşümü: {T33.round(6).tolist()}")
-                elif T_raw.shape == (3, 3):
-                    mat_obj["SpatialTrans"] = T_raw
-                else:
-                    raise ValueError(
-                        f"Beklenmedik Transform shape: {T_raw.shape}. "
-                        "(3,3) veya (4,4) bekleniyor."
-                    )
+            # SpatialTrans: görüntü → [boylam, enlem] (köşe koordinatlarından,
+            # Stitch adımında yazılır). `Transform` yarılar arası birleştirme
+            # dönüşümüdür ve coğrafi DEĞİLDİR; eskiden SpatialTrans'a çevrilip
+            # sıralama/örtüşme hesabında kullanılıyordu (yanlış).
+            if "CornerGCPs" not in mat_obj or "SpatialTrans" not in mat_obj:
+                missing_geo.append(f.name)
             _log(f"  {f.name} yüklendi → keys: {list(mat_obj.keys())}")
             mat_objects.append(mat_obj)
+
+        if missing_geo:
+            raise ValueError(
+                "Şu .npz dosyalarında köşe koordinatı (CornerGCPs/SpatialTrans) yok: "
+                + ", ".join(missing_geo)
+                + ". ADIM 1'de her kare için USGS köşe koordinatlarını girerek "
+                  "Stitch'i yeniden çalıştırın; sol/sağ sıralaması ve örtüşme bölgesi "
+                  "bu bilgiye bağlıdır."
+            )
 
         # ── 2. Görüntüleri stereo çift sırasına göre sırala ───────────────
         _prog(2, TOTAL, "Stereo çift sıralanıyor")

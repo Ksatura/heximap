@@ -37,7 +37,7 @@ from estimate_transform_ransac import estimate_transform_ransac
 # ===========================================================================
 
 def sti_stitch(path, file_l, file_r, corners_l, corners_r,
-               progress_cb=None):
+               progress_cb=None, corner_gcps=None):
     """
     Hexagon görüntü yarılarını birleştirir ve .npz olarak kaydeder.
 
@@ -55,6 +55,10 @@ def sti_stitch(path, file_l, file_r, corners_l, corners_r,
                  Sağ yarı köşe koordinatları
     progress_cb: callable veya None
                  İlerleme geri çağrısı: progress_cb(adım, toplam, mesaj)
+    corner_gcps: np.ndarray (4, 2) veya None
+                 Karenin köşe koordinatları [boylam, enlem], sırayla [NE, SE, SW, NW]
+                 (shared/corner_gcps.corners_to_array). Verilirse .npz'ye `CornerGCPs`
+                 ve coğrafi `SpatialTrans` (3x3) yazılır; Extract bunları gerektirir.
 
     Döndürür
     -------
@@ -97,7 +101,7 @@ def sti_stitch(path, file_l, file_r, corners_l, corners_r,
     # ADIM 4: Sonucu kaydet
     # -----------------------------------------------------------------
     _progress(5, 6, 'sonuç .npz olarak kaydediliyor...')
-    _save_result(out_path, image_full, info_l, transform_r)
+    _save_result(out_path, image_full, info_l, transform_r, corner_gcps)
 
     _progress(6, 6, 'tamamlandı.')
     return str(out_path)
@@ -417,7 +421,7 @@ def _merge_halves(image_l, filepath_r, corners_r, transform_r):
 # MATLAB karşılığı: matfile kayıt işlemleri
 # ===========================================================================
 
-def _save_result(out_path, image_full, info_l, transform_r):
+def _save_result(out_path, image_full, info_l, transform_r, corner_gcps=None):
     """
     Birleştirilmiş görüntüyü ve metadata bilgilerini .npz olarak kaydeder.
 
@@ -428,12 +432,23 @@ def _save_result(out_path, image_full, info_l, transform_r):
       Image      — tam birleştirilmiş görüntü (uint8)
       Transform  — sağ yarı dönüşüm matrisi (4x4)
       SourceFile — orijinal GeoTIFF dosya yolu
+      CornerGCPs — (4,2) [boylam, enlem], [NE, SE, SW, NW]  (yalnızca corner_gcps verilirse)
+      SpatialTrans — (3,3) görüntü→[boylam, enlem] (yalnızca corner_gcps verilirse)
+
+    NOT: `Transform` yarılar arası birleştirme dönüşümüdür, COĞRAFİ DEĞİLDİR.
     """
+    extra = {}
+    if corner_gcps is not None:
+        from corner_gcps import spatial_transform_from_corners   # shared/ sys.path'te
+        extra['CornerGCPs'] = np.asarray(corner_gcps, dtype=float)
+        extra['SpatialTrans'] = spatial_transform_from_corners(
+            corner_gcps, image_full.shape[:2])
     np.savez_compressed(
         str(out_path),
         Image=image_full,
         Transform=transform_r,
         SourceFile=np.array([info_l['filename']]),
+        **extra,
     )
     print(f"  Kaydedildi: {out_path}")
     print(f"  Görüntü boyutu: {image_full.shape[1]} x {image_full.shape[0]} piksel")

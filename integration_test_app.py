@@ -86,6 +86,9 @@ def _ready_pair():
         "corners_l": [[10, 20], [900, 800]], "corners_r": [[12, 22], [905, 810]],
         "preview_l": None, "scale_l": 1.0, "preview_r": None, "scale_r": 1.0,
         "canvas_ver_l": 0, "canvas_ver_r": 0,
+        # USGS köşe koordinatları (MATLAB iletişim kutusu değerleri)
+        "corner_gcps": ["30.662", "82.274", "30.529", "83.506",
+                        "28.409", "83.186", "28.542", "81.98"],
     }
 
 
@@ -98,9 +101,11 @@ def test_stitch_only_button(monkeypatch):
 
     import pipeline_runner as pr
     calls = {"stitch": 0, "extract": 0}
+    seen = {}
 
     def fake_stitch(params, log_cb=None, progress_cb=None):
         calls["stitch"] += 1
+        seen.update(params)
         return pr.RunResult(success=True,
                             output={"npz_files": [Path("/veri/hex_001.npz")]})
 
@@ -127,6 +132,8 @@ def test_stitch_only_button(monkeypatch):
     assert _settle(at, lambda: calls["stitch"] == 1 and bool(at.success))
 
     assert calls == {"stitch": 1, "extract": 0}, calls
+    assert seen["corner_gcps"] == [30.662, 82.274, 30.529, 83.506,
+                                   28.409, 83.186, 28.542, 81.98], seen["corner_gcps"]
     assert any("/veri/hex_001.npz" in c.value for c in at.code), \
         [c.value for c in at.code]
     assert any("Tamamlandı: stitch" in m.value for m in at.success), \
@@ -139,3 +146,77 @@ def test_stitch_only_button(monkeypatch):
     at.run()
     assert any("/veri/hex_001.npz" in c.value for c in at.code), "sonuç rerun'da kayboldu"
     assert any("Tamamlandı: stitch" in m.value for m in at.success)
+
+
+def test_corner_fields_gate_the_stitch_button(monkeypatch):
+    """Köşe koordinatları girilmeden Stitch düğmesi etkinleşmez; 8 değer girilince etkinleşir."""
+    monkeypatch.syspath_prepend(str(PY_DIR))
+    monkeypatch.chdir(PY_DIR)
+    warnings.simplefilter("ignore")
+
+    pair = _ready_pair()
+    pair["corner_gcps"] = [""] * 8
+    at = AppTest.from_file(str(PY_DIR / "app.py"), default_timeout=90)
+    at.session_state["pairs"] = [pair]
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.button(key="run_stitch_only").disabled, "koordinatsız etkin"
+    assert not any("✓ Kare 1 hazır" in m.value for m in at.success)
+
+    vals = ["30.662", "82.274", "30.529", "83.506",
+            "28.409", "83.186", "28.542", "81,98"]          # son değerde virgül
+    for i, v in enumerate(vals):
+        at.text_input(key=f"cg_0_{i}").set_value(v)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert not at.button(key="run_stitch_only").disabled, "geçerli koordinatla devre dışı"
+    assert any("✓ Kare 1 hazır" in m.value for m in at.success)
+
+    # Yer değiştirmiş köşe (NW enlemi < SW enlemi) → hata, düğme devre dışı
+    at.text_input(key="cg_0_0").set_value("20.0")
+    at.run()
+    assert at.button(key="run_stitch_only").disabled
+    assert any("büyük olmalı" in e.value for e in at.error), [e.value for e in at.error]
+
+
+def test_extract_only_button(monkeypatch):
+    """'Sadece Extract'ı Çalıştır': yalnızca ADIM 2; 'Son Stitch çıktılarını kullan' çalışır."""
+    monkeypatch.syspath_prepend(str(PY_DIR))
+    monkeypatch.chdir(PY_DIR)
+    warnings.simplefilter("ignore")
+
+    import pipeline_runner as pr
+    calls = {"stitch": 0, "extract": 0}
+    seen = {}
+
+    def fake_extract(params, log_cb=None, progress_cb=None):
+        calls["extract"] += 1
+        seen.update(params)
+        return pr.RunResult(success=True, output={"win_obj": {}, "disp_l": {}})
+
+    def fake_stitch(*a, **k):
+        calls["stitch"] += 1
+        raise AssertionError("Stitch çağrılmamalıydı")
+
+    monkeypatch.setattr(pr, "run_extract", fake_extract)
+    monkeypatch.setattr(pr, "run_stitch", fake_stitch)
+
+    at = AppTest.from_file(str(PY_DIR / "app.py"), default_timeout=90).run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.button(key="run_extract_only").disabled, ".npz yokken etkin"
+
+    # Bir önceki Stitch çıktısı biliniyorsa: kısayol düğmesi alanı doldurur
+    at.session_state["run_summary"] = {"status": "ok", "steps": ["stitch"], "full": False,
+                                       "dem": None,
+                                       "npz": ["/veri/f1.npz", "/veri/f2.npz"]}
+    at.run()
+    at.button(key="use_last_npz").click().run()
+    assert at.text_area(key="hex_files_raw").value == "/veri/f1.npz\n/veri/f2.npz"
+    assert not at.button(key="run_extract_only").disabled
+
+    at.button(key="run_extract_only").click().run()
+    assert _settle(at, lambda: calls["extract"] == 1 and any(
+        "Tamamlandı: extract" in m.value for m in at.success))
+    assert calls == {"stitch": 0, "extract": 1}, calls
+    assert [str(p) for p in seen["hex_files"]] == ["/veri/f1.npz", "/veri/f2.npz"]
+    assert not at.exception, [e.value for e in at.exception]
