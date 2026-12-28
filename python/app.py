@@ -194,6 +194,20 @@ def _corner_vals(p: dict):
     return vals, errs
 
 
+def _parse_center(raw: str):
+    """'enlem, boylam' → (boylam, enlem) | None (boş) ; geçersizse ValueError."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    parts = [x for x in raw.replace(";", ",").replace(",", " ").split() if x]
+    if len(parts) != 2:
+        raise ValueError("'enlem, boylam' biçiminde iki sayı girin (örn. 39.80, 34.10).")
+    lat, lon = (float(x) for x in parts)
+    if abs(lat) > 90 or abs(lon) > 180:
+        raise ValueError("Enlem ±90, boylam ±180 aralığında olmalı.")
+    return (lon, lat)
+
+
 _defaults: dict[str, Any] = {
     "pairs":            [dict(_PAIR_TEMPLATE)],
     "log_lines":        [],
@@ -994,6 +1008,12 @@ with ex_c1:
     )
 with ex_c2:
     st.info(f"Çözünürlük: **{resolution}** · Blok: **{block_size}** (sidebar)")
+window_center_raw = st.text_input(
+    "Pencere merkezi — enlem, boylam (boş = iki karenin örtüşme bölgesinin merkezi)",
+    placeholder="örn. 39.80, 34.10", key="window_center_raw",
+    help="Her iki karede de yerde AYNI noktaya ortalanmış 6000×6000 piksellik pencere "
+         "alınır. Örtüşme bölgesinde bulutsuz, dokulu bir yer seçmek eşleşmeyi iyileştirir.",
+)
 
 # ── Yalnızca Extract'ı çalıştır ────────────────────────────────────────────
 _npz_prev = (st.session_state.get("run_summary") or {}).get("npz") or []
@@ -1264,6 +1284,8 @@ def _render_run_summary(placeholder) -> None:
     if toast_msg:
         st.toast(toast_msg)
     with placeholder.container():
+        for _w in sm.get("warn") or []:
+            st.warning(_w)
         if sm.get("npz"):
             st.markdown("#### 🧩 Stitch çıktıları (.npz)")
             st.code("\n".join(sm["npz"]), language=None)
@@ -1355,6 +1377,11 @@ if run_btn and not st.session_state["pipeline_running"]:
             if _cv is None:
                 errors.append(f"Kare {i+1}: köşe koordinatları eksik/geçersiz — "
                               + (" ".join(_ce) if _ce else ""))
+    if run_extract_cb:
+        try:
+            _parse_center(st.session_state.get("window_center_raw", ""))
+        except ValueError as _ve:
+            errors.append(f"Pencere merkezi: {_ve}")
     if run_georef_cb and not st.session_state.get("ref_path"):
         errors.append("Referans DEM yolu girilmedi.")
     if run_georef_cb:
@@ -1399,6 +1426,8 @@ if run_btn and not st.session_state["pipeline_running"]:
     # çift kare durumunda her npz aynı anda bir stereo çift oluşturur)
     _first_pair = pairs[0] if pairs else {}
     extract_params = {
+        "window_center": _parse_center(st.session_state.get("window_center_raw", ""))
+                         if run_extract_cb else None,
         "hex_files":  hex_files,
         "roi_ids":    roi_ids,
         "resolution": resolution,
@@ -1684,7 +1713,16 @@ if run_btn and not st.session_state["pipeline_running"]:
     _dem_path = None
     if _ras_ok:
         _dem_path = str(ras.output.get("dem_path") or "") or None
+    _ex = final_results.get("extract")
+    _warn = []
+    if (_ex and getattr(_ex, "success", False) and isinstance(_ex.output, dict)
+            and _ex.output.get("triangulated") is False):
+        _warn.append(
+            "Extract tamamlandı ama **3B triangülasyon yapılmadı** (kamera matrisleri "
+            "yok). `TriangulatedPoints` piksel koordinatlarıdır; Georef bu çıktıyla "
+            "çalışmaz. Rektifikasyon/disparity sonuçları yalnızca kalite kontrolü içindir.")
     st.session_state["run_summary"] = {
+        "warn":   _warn,
         "status": "ok" if (_ras_ok or _all_done) else "error",
         "steps":  list(active_steps),
         "npz":    list(final_results.get("stitch_npz") or []),

@@ -366,41 +366,24 @@ def run_extract(
         # MAX_PX: filtre + rektifikasyon için güvenli üst sınır.
         # float64 dönüşümü 2× bellek; CLAHE tile'ları 4× → 8000px ≈ 480 MB peak.
         # Corners seçilmiş olsa bile bu sınır uygulanır.
-        MAX_PX = 6000   # ~270 MP → float64 ~4.3 GB peak, RAM güvenli
+        MAX_PX = int(params.get("max_window_px", 6000))   # ~270 MP → float64 ~4.3 GB peak, RAM güvenli
 
-        def _make_window(mat_obj, corners=None):
-            """
-            1) corners varsa o bölgeyi al
-            2) bölge MAX_PX'ten büyükse merkeze hizalayarak kırp
-            Window: [[x_min, y_min], [x_max, y_max]] 1-tabanlı
-            """
-            img = mat_obj["Image"]
-            h, w = img.shape[:2]
-
-            if corners and len(corners) == 2:
-                x_min = max(1, int(min(corners[0][0], corners[1][0])))
-                y_min = max(1, int(min(corners[0][1], corners[1][1])))
-                x_max = min(w, int(max(corners[0][0], corners[1][0])))
-                y_max = min(h, int(max(corners[0][1], corners[1][1])))
-            else:
-                x_min, y_min, x_max, y_max = 1, 1, w, h
-
-            # MAX_PX sınırını uygula — bölgenin merkezinden kırp
-            cx = (x_min + x_max) // 2
-            cy = (y_min + y_max) // 2
-            half_x = min((x_max - x_min) // 2, MAX_PX // 2)
-            half_y = min((y_max - y_min) // 2, MAX_PX // 2)
-            x_min = max(1, cx - half_x)
-            y_min = max(1, cy - half_y)
-            x_max = min(w, cx + half_x)
-            y_max = min(h, cy + half_y)
-
-            return {
-                "Window": np.array([[x_min, y_min], [x_max, y_max]], dtype=float)
-            }
-
-        win_l = _make_window(mat_objects_s[0], params.get("corners_l"))
-        win_r = _make_window(mat_objects_s[1], params.get("corners_r"))
+        # Pencereler: iki karenin YERDE örtüştüğü bölgenin merkezi (veya kullanıcının
+        # verdiği merkez) etrafında. Eskiden Stitch'te tıklanan köşelerin merkezindeki
+        # AYNI PİKSEL bölgesi kırpılıyordu; bu, yerde farklı yerleri gösterir.
+        from shared.geo_windows import overlap_windows
+        _ov = overlap_windows(
+            mat_objects_s[0]["SpatialTrans"], mat_objects_s[1]["SpatialTrans"],
+            mat_objects_s[0]["Image"].shape[:2], mat_objects_s[1]["Image"].shape[:2],
+            size=MAX_PX, center_lonlat=params.get("window_center"),
+        )
+        _clon, _clat = _ov["center_lonlat"]
+        _log(f"  Örtüşme: sol karenin %{_ov['overlap_frac_l']*100:.0f}'i, "
+             f"sağ karenin %{_ov['overlap_frac_r']*100:.0f}'i")
+        _log(f"  Pencere merkezi: enlem {_clat:.4f}, boylam {_clon:.4f}"
+             + (" (kullanıcı)" if params.get("window_center") else " (örtüşmenin merkezi)"))
+        win_l = {"Window": _ov["win_l"]}
+        win_r = {"Window": _ov["win_r"]}
 
         _log(f"  Sol pencere: {win_l['Window'].tolist()}")
         _log(f"  Sağ pencere: {win_r['Window'].tolist()}")
@@ -441,11 +424,17 @@ def run_extract(
         _prog(5, TOTAL, "Stereo rektifikasyon")
         _log("  ext_stereo_rect başlıyor (ORB eşleştirme + epipolar)…")
 
-        rect_l, rect_r = ext_stereo_rect(
-            mat_l_f, mat_r_f,
-            save_path   = str(params["save_path"]) if params.get("save_path") else None,
-            progress_cb = lambda msg: _log(f"  rect: {msg}"),
-        )
+        import warnings as _w
+        with _w.catch_warnings(record=True) as _caught:
+            _w.simplefilter("always")
+            rect_l, rect_r = ext_stereo_rect(
+                mat_l_f, mat_r_f,
+                save_path   = str(params["save_path"]) if params.get("save_path") else None,
+                progress_cb = lambda msg: _log(f"  rect: {msg}"),
+            )
+        for _wm in _caught:
+            if issubclass(_wm.category, UserWarning):
+                _log(f"  UYARI (rektifikasyon): {_wm.message}")
         _log(f"  Rektifikasyon tamamlandı — "
              f"RectImage boyutu: {rect_l.get('RectImage', np.array([])).shape}")
 
@@ -477,11 +466,19 @@ def run_extract(
         #   Yoksa ImagePoints'i placeholder olarak kullan (Georef için yeterli).
         # numpy zaten modül seviyesinde import edildi
 
+        def _first(*cands):
+            # `a or b` numpy dizilerinde ValueError verir; açıkça None kontrolü
+            for c in cands:
+                if c is not None:
+                    return c
+            return None
+
         _tri_pts = None
-        _K1 = disp_l.get("IntrinsicMatrix") or rect_l.get("IntrinsicMatrix")
-        _K2 = disp_r.get("IntrinsicMatrix") or rect_r.get("IntrinsicMatrix")
-        _P1 = disp_l.get("PoseMatrix")      or rect_l.get("LeftPoseMatrix")
-        _P2 = disp_r.get("PoseMatrix")      or rect_l.get("RightPoseMatrix")
+        _tri_ok = False
+        _K1 = _first(disp_l.get("IntrinsicMatrix"), rect_l.get("IntrinsicMatrix"))
+        _K2 = _first(disp_r.get("IntrinsicMatrix"), rect_r.get("IntrinsicMatrix"))
+        _P1 = _first(disp_l.get("PoseMatrix"), rect_l.get("LeftPoseMatrix"))
+        _P2 = _first(disp_r.get("PoseMatrix"), rect_l.get("RightPoseMatrix"))
         _ip_l = disp_l.get("ImagePoints")
         _ip_r = disp_r.get("ImagePoints")
 
@@ -496,6 +493,7 @@ def run_extract(
                     _ip_l, _ip_r, _P1, _P2, _K1, _K2,
                     compute_error=False
                 )
+                _tri_ok = True
                 _log(f"  Triangulasyon tamamlandı: {_tri_pts.shape}")
             except Exception as _te:
                 _log(f"  Triangulasyon atlandı ({_te}); ImagePoints kullanılıyor")
@@ -504,6 +502,12 @@ def run_extract(
         if _tri_pts is None:
             # K/P yok — ImagePoints veya boş array
             _tri_pts = _ip_l if _ip_l is not None else np.zeros((4, 0))
+
+        if not _tri_ok:
+            _log("  ⚠ UYARI: 3B triangülasyon YAPILMADI (kamera matrisleri K/P yok: "
+                 "ext_init_trans ve ext_bundle_adjust henüz Extract'a bağlı değil). "
+                 "TriangulatedPoints = ImagePoints (piksel koordinatları) — Georef/"
+                 "Rasterize için GEÇERSİZ; DEM üretilemez.")
 
         # GeorefInfo/GCP: params'tan geliyor (app.py'de kullanıcı belirledi).
         # Yoksa boş iskelet — georef adımı GCP olmadan çalışamaz,
@@ -522,6 +526,7 @@ def run_extract(
         win_obj = {
             **disp_l,                        # RectImage, Window, Disparity, ...
             "TriangulatedPoints": _tri_pts,  # (3 veya 4, N)
+            "TriangulationOK": _tri_ok,      # False → ImagePoints placeholder
             "GeorefInfo": {
                 "Initial": {
                     "GroundControlPoints": {
@@ -541,6 +546,7 @@ def run_extract(
                 "disp_l":      disp_l,
                 "disp_r":      disp_r,
                 "win_obj":     win_obj,   # georef adımına doğrudan aktarılır
+                "triangulated": _tri_ok,
             },
         )
 
@@ -601,6 +607,14 @@ def run_georef(
         )
 
         _log("Georef adımı başlıyor…")
+
+        if params["win_obj"].get("TriangulationOK") is False:
+            raise RuntimeError(
+                "Extract 3B nokta bulutu üretmedi (triangülasyon yapılmadı; "
+                "TriangulatedPoints piksel koordinatlarıdır). Georef anlamsız sonuç "
+                "verir. Önce Extract'ta ext_init_trans/ext_bundle_adjust ve "
+                "triangülasyon bağlanmalı (bkz. DEVLOG)."
+            )
 
         _prog(1, TOTAL, "İlk dönüşüm hesaplanıyor")
         init_result = geo_init_trans(

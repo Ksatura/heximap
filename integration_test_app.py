@@ -192,7 +192,8 @@ def test_extract_only_button(monkeypatch):
     def fake_extract(params, log_cb=None, progress_cb=None):
         calls["extract"] += 1
         seen.update(params)
-        return pr.RunResult(success=True, output={"win_obj": {}, "disp_l": {}})
+        return pr.RunResult(success=True, output={"win_obj": {}, "disp_l": {},
+                                                  "triangulated": False})
 
     def fake_stitch(*a, **k):
         calls["stitch"] += 1
@@ -214,9 +215,23 @@ def test_extract_only_button(monkeypatch):
     assert at.text_area(key="hex_files_raw").value == "/veri/f1.npz\n/veri/f2.npz"
     assert not at.button(key="run_extract_only").disabled
 
+    # Geçersiz pencere merkezi → hata, Extract çalışmaz
+    at.text_input(key="window_center_raw").set_value("abc")
+    at.run()
+    at.button(key="run_extract_only").click().run()
+    assert calls["extract"] == 0
+    assert any("Pencere merkezi" in e.value for e in at.error), [e.value for e in at.error]
+
+    # Geçerli merkez → (boylam, enlem) olarak iletilir
+    at.text_input(key="window_center_raw").set_value("39.80, 34.10")
+    at.run()
     at.button(key="run_extract_only").click().run()
     assert _settle(at, lambda: calls["extract"] == 1 and any(
         "Tamamlandı: extract" in m.value for m in at.success))
     assert calls == {"stitch": 0, "extract": 1}, calls
     assert [str(p) for p in seen["hex_files"]] == ["/veri/f1.npz", "/veri/f2.npz"]
+    assert seen["window_center"] == (34.10, 39.80), seen["window_center"]
+    # Triangülasyon yapılmadıysa sonuç alanında açık uyarı görünür
+    assert any("3B triangülasyon yapılmadı" in w.value for w in at.warning), \
+        [w.value for w in at.warning]
     assert not at.exception, [e.value for e in at.exception]

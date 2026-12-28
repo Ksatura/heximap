@@ -931,6 +931,217 @@ def _t6e_extract_requires():
 
 
 # ===========================================================================
+# TEST 6f — geo_windows: örtüşmeye dayalı pencereler; run_extract entegrasyonu
+# ===========================================================================
+def _frame_T(shift_lat=0.0, shape=(3200, 6000)):
+    """MATLAB örneğindeki kare, enlemde shift_lat kadar kaydırılmış; (T, shape)."""
+    from corner_gcps import (parse_corner_values, corners_to_array,
+                             spatial_transform_from_corners)
+    vals, _ = parse_corner_values(_MATLAB_DIALOG)
+    corners = corners_to_array(vals)
+    corners[:, 1] += shift_lat
+    return spatial_transform_from_corners(corners, shape), shape, corners
+
+
+def test_geo_windows():
+    section("TEST 6f · geo_windows + run_extract (örtüşme, uyarılar, Georef koruması)")
+    run_test("dışbükey çokgen kesişimi: %50 örtüşme", _t6f_clip)
+    run_test("pencere merkezleri yerde AYNI noktaya iner; örtüşme yoksa hata",
+             _t6f_windows)
+    run_test("kullanıcı merkezi: örtüşme içinde kabul, dışında hata", _t6f_center)
+    run_test("run_extract: örtüşme pencereleri, uyarılar, triangülasyon bayrağı",
+             _t6f_extract_flow)
+    run_test("run_extract: K/P matrisleri (numpy) varken 3B nokta üretir",
+             _t6f_extract_triangulates)
+
+
+def _t6f_clip():
+    from geo_windows import clip_convex_polygon, polygon_area
+    a = np.array([[0, 0], [2, 0], [2, 2], [0, 2]], dtype=float)
+    b = a + np.array([1, 0])
+    inter = clip_convex_polygon(a, b)
+    assert abs(polygon_area(inter) - 2.0) < 1e-12, polygon_area(inter)
+    far = a + np.array([10, 10])
+    assert polygon_area(clip_convex_polygon(a, far)) == 0.0
+    tri = np.array([[0, 0], [2, 0], [0, 2]], dtype=float)         # kare ∩ üçgen = üçgen (alan 2)
+    assert abs(polygon_area(clip_convex_polygon(a, tri[::-1])) - 2.0) < 1e-12   # ters yönelim
+    assert abs(polygon_area(clip_convex_polygon(tri, a)) - 2.0) < 1e-12        # rol değişimi
+    return "ok"
+
+
+def _t6f_windows():
+    from geo_windows import overlap_windows
+    T_l, sh, _ = _frame_T(0.0)
+    T_r, _, _ = _frame_T(-1.2)                     # 1,2° güneye kayık ardışık kare
+    ov = overlap_windows(T_l, T_r, sh, sh, size=1000)
+    assert 0.3 < ov["overlap_frac_l"] < 0.7, ov["overlap_frac_l"]
+    for key in ("win_l", "win_r"):
+        w = ov[key]
+        assert w[0, 0] >= 1 and w[0, 1] >= 1 and w[1, 0] <= 6000 and w[1, 1] <= 3200
+        assert w[1, 0] - w[0, 0] == 1000 and w[1, 1] - w[0, 1] == 1000, w
+    def center_lonlat(T, w):
+        cx, cy = w.mean(axis=0)
+        return (T @ np.array([cx, -cy, 1.0]))[:2]
+    d = np.max(np.abs(center_lonlat(T_l, ov["win_l"]) - center_lonlat(T_r, ov["win_r"])))
+    assert d < 6e-4, f"pencere merkezleri yerde {d:.5f}° ayrık"
+    T_far, _, _ = _frame_T(-8.0)
+    try:
+        overlap_windows(T_l, T_far, sh, sh, size=1000)
+    except ValueError as e:
+        assert "örtüşmüyor" in str(e)
+        return f"merkez farkı {d:.1e}°"
+    raise AssertionError("örtüşmeyen kareler hata vermedi")
+
+
+def _t6f_center():
+    from geo_windows import overlap_windows
+    T_l, sh, _ = _frame_T(0.0)
+    T_r, _, _ = _frame_T(-1.2)
+    ov0 = overlap_windows(T_l, T_r, sh, sh, size=800)
+    clon, clat = ov0["center_lonlat"]
+    ov = overlap_windows(T_l, T_r, sh, sh, size=800,
+                         center_lonlat=(clon + 0.05, clat + 0.02))
+    assert not np.allclose(ov["win_l"], ov0["win_l"]), "kullanıcı merkezi uygulanmadı"
+    try:
+        overlap_windows(T_l, T_r, sh, sh, size=800, center_lonlat=(clon, 40.0))
+    except ValueError as e:
+        assert "dışında" in str(e), str(e)
+        return "ok"
+    raise AssertionError("örtüşme dışındaki merkez kabul edildi")
+
+
+class _FakeExtract:
+    """pipeline_runner._load yerine geçen sahte Extract modülleri."""
+
+    def __init__(self, with_cameras=False):
+        import types
+        import warnings
+        self.windows = []
+        self.with_cameras = with_cameras
+        self.X = np.vstack([np.random.default_rng(3).random((2, 40)) * 20 - 10,
+                            50 + np.random.default_rng(4).random((1, 40)) * 30,
+                            np.ones((1, 40))])
+        self.K = np.array([[1000., 0, 500], [0, 1000., 500], [0, 0, 1]])
+        self.P1 = np.hstack([np.eye(3), np.zeros((3, 1))])
+        self.P2 = np.hstack([np.eye(3), np.array([[-5.], [0.], [0.]])])
+        outer = self
+
+        def ext_read_image(mat_obj, win_obj):
+            outer.windows.append(np.array(win_obj["Window"]))
+            (x0, y0), (x1, y1) = win_obj["Window"]
+            return {**win_obj, "Image": np.zeros((int(y1 - y0 + 1), int(x1 - x0 + 1)))}
+
+        def ext_stereo_rect(l, r, save_path=None, progress_cb=None):
+            warnings.warn("Doğrultulmuş görüntü çok büyük ([38302 8657]) (test)")
+            extra_l = extra_r = {}
+            if outer.with_cameras:
+                extra_l = {"IntrinsicMatrix": outer.K, "LeftPoseMatrix": outer.P1,
+                           "RightPoseMatrix": outer.P2}
+                extra_r = {"IntrinsicMatrix": outer.K}
+            return ({**l, "RectImage": np.zeros((8, 8)), **extra_l},
+                    {**r, "RectImage": np.zeros((8, 8)), **extra_r})
+
+        def proj(P):
+            x = outer.K @ P @ outer.X
+            return x / x[2:3]
+
+        def ext_disparity(l, r, resolution="1/2", block_size=7):
+            return ({**l, "ImagePoints": proj(outer.P1)},
+                    {**r, "ImagePoints": proj(outer.P2)})
+
+        self.mods = {
+            "ext_read_sort": types.SimpleNamespace(
+                ext_read_image=ext_read_image,
+                ext_sort_images=lambda files, mats: (files, mats)),
+            "ext_filter_images": types.SimpleNamespace(
+                ext_filter_images=lambda a, b, **kw: (a, b)),
+            "ext_stereo_rect": types.SimpleNamespace(ext_stereo_rect=ext_stereo_rect),
+            "ext_init_bundle": types.SimpleNamespace(
+                ext_init_trans=lambda *a, **k: None,
+                ext_bundle_adjust=lambda *a, **k: None),
+            "ext_disparity": types.SimpleNamespace(ext_disparity=ext_disparity),
+        }
+
+
+def _write_pair(d, shift_r=-1.2):
+    files = []
+    for name, shift in (("f0.npz", 0.0), ("f1.npz", shift_r)):
+        T, sh, corners = _frame_T(shift)
+        f = Path(d) / name
+        np.savez_compressed(str(f), Image=np.zeros(sh, np.uint8), Transform=np.eye(4),
+                            CornerGCPs=corners, SpatialTrans=T)
+        files.append(f)
+    return files
+
+
+def _run_extract(fake, params):
+    sys.path.insert(0, str(REPO_ROOT / "python"))
+    import pipeline_runner as pr
+    logs = []
+    old = pr._load
+    pr._load = lambda pkg, mod: fake.mods[mod]
+    try:
+        return pr, pr.run_extract(params, log_cb=logs.append), logs
+    finally:
+        pr._load = old
+
+
+def _t6f_extract_flow():
+    fake = _FakeExtract()
+    with tempfile.TemporaryDirectory() as d:
+        files = _write_pair(d)
+        pr, res, logs = _run_extract(fake, {
+            "hex_files": files, "save_path": d, "max_window_px": 1000,
+            "corners_l": [[5, 5], [9, 9]], "corners_r": [[5, 5], [9, 9]]})
+    assert res.success, res.error
+    # 1) pencereler: yerde aynı noktaya ortalanmış (stitch köşeleri YOK SAYILIR)
+    from corner_gcps import spatial_transform_from_corners  # noqa: F401
+    T_l, sh, _ = _frame_T(0.0)
+    T_r, _, _ = _frame_T(-1.2)
+    wl, wr = fake.windows
+    cl = (T_l @ np.array([wl[:, 0].mean(), -wl[:, 1].mean(), 1.0]))[:2]
+    cr = (T_r @ np.array([wr[:, 0].mean(), -wr[:, 1].mean(), 1.0]))[:2]
+    assert np.max(np.abs(cl - cr)) < 6e-4, (cl, cr)
+    assert any("Örtüşme: sol karenin" in m for m in logs), logs
+    # 2) rektifikasyon UserWarning'i log'a taşındı
+    assert any("UYARI (rektifikasyon)" in m and "çok büyük" in m for m in logs)
+    # 3) K/P yok → açık uyarı, bayrak False, Georef reddeder
+    assert any("3B triangülasyon YAPILMADI" in m for m in logs)
+    assert res.output["triangulated"] is False
+    assert res.output["win_obj"]["TriangulationOK"] is False
+    g = pr.run_georef({"win_obj": res.output["win_obj"], "ref_path": "yok.tif"})
+    assert not g.success and "3B nokta bulutu üretmedi" in g.error, g.error
+    # 4) örtüşmeyen çift / geçersiz merkez → açık hata
+    with tempfile.TemporaryDirectory() as d:
+        files = _write_pair(d, shift_r=-8.0)
+        _, bad, _ = _run_extract(_FakeExtract(), {"hex_files": files, "save_path": d,
+                                                  "max_window_px": 1000})
+    assert not bad.success and "örtüşmüyor" in bad.error, bad.error
+    with tempfile.TemporaryDirectory() as d:
+        files = _write_pair(d)
+        _, bad, _ = _run_extract(_FakeExtract(), {
+            "hex_files": files, "save_path": d, "max_window_px": 1000,
+            "window_center": (10.0, 10.0)})
+    assert not bad.success and "dışında" in bad.error, bad.error
+    return "pencere/uyarı/koruma"
+
+
+def _t6f_extract_triangulates():
+    fake = _FakeExtract(with_cameras=True)
+    with tempfile.TemporaryDirectory() as d:
+        files = _write_pair(d)
+        _, res, logs = _run_extract(fake, {"hex_files": files, "save_path": d,
+                                           "max_window_px": 1000})
+    assert res.success, res.error                       # eskiden numpy `or` ValueError'ı
+    assert res.output["triangulated"] is True, logs
+    tri = res.output["win_obj"]["TriangulatedPoints"]
+    assert np.allclose(tri[:3], fake.X[:3], atol=1e-6), np.max(np.abs(tri[:3] - fake.X[:3]))
+    assert res.output["win_obj"]["TriangulationOK"] is True
+    assert not any("YAPILMADI" in m for m in logs)
+    return "3B nokta ✓"
+
+
+# ===========================================================================
 # TEST 7 — shift_dem
 # ===========================================================================
 def test_shift_dem():
@@ -1190,6 +1401,7 @@ def main():
     test_canvas_utils()
     test_file_dialog()
     test_corner_gcps()
+    test_geo_windows()
     test_shift_dem()
     test_read_geotiff_region()
     test_check_input()

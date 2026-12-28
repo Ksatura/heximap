@@ -104,13 +104,20 @@ KH-9 her kareyi iki yarı (a/b) olarak tarar. Bu adım:
 
 ### Adım 2 — Extract
 Stereo görüntü çiftinden disparity haritası ve ham nokta bulutu üretir:
-- Görüntüleri `Transform` matrisi ile hizalar
+- Köşe koordinatlarından gelen coğrafi `SpatialTrans` ile sol/sağ sırasını ve iki karenin
+  **yerdeki örtüşmesini** belirler; her iki karede de yerde AYNI noktaya ortalanmış pencere (varsayılan
+  6000×6000 px) alır. Merkez, örtüşmenin ortasıdır; bulutlu/dokusuz ise "Pencere merkezi" alanına
+  `enlem, boylam` girerek dokulu bir yer seçin.
 - `ext_filter_images`: histogram eşleştirme + CLAHE + Wiener filtresi
 - `ext_stereo_rect`: ORB + epipolar rektifikasyon
 - `ext_disparity`: SGBM stereo eşleştirme
 
-**Giriş:** İki `.npz` (stitch çıktısı) — otomatik aktarılır  
+**Giriş:** İki `.npz` (köşe koordinatlı stitch çıktısı) — otomatik aktarılır  
 **Çıkış:** Disparity haritası + rektifiye görüntü çifti
+
+> ⚠ **Bilinen eksik:** kamera matrisleri (`ext_init_trans`, `ext_bundle_adjust`) ve 3B triangülasyon henüz
+> Extract'a bağlı değil. Bu yüzden Extract çıktısı bir **DEM için yeterli değil**; Log'da
+> "3B triangülasyon YAPILMADI" uyarısı görürsünüz ve Georef bu çıktıyı reddeder (bkz. `DEVLOG.md`).
 
 ### Adım 3 — Georef
 Ham nokta bulutunu coğrafi koordinat sistemine dönüştürür:

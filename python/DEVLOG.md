@@ -1,7 +1,7 @@
 # DEVLOG — Heximap Python Port
 
 > **Repo:** https://github.com/Ksatura/heximap/tree/master/python  
-> **Son güncelleme:** 2026-12-27 (`d75b793` üzerine: köşe koordinatları + Extract düğmesi)
+> **Son güncelleme:** 2026-12-28 (`2aa700d` üzerine: örtüşmeye dayalı pencereler, triangülasyon uyarısı)
 
 ---
 
@@ -248,6 +248,9 @@ pipeline_runner.py
 | 32 | **Extract yanlış `SpatialTrans` kullanıyordu** | `run_extract` stitch'in `Transform`'unu (yarılar arası birleştirme dönüşümü, coğrafi DEĞİL) `SpatialTrans` diye `ext_sort_images` ve `_find_overlap`'e veriyordu. MATLAB'da `SpatialTrans` köşe koordinatlarından (extControlPoints.m) hesaplanan görüntü→enlem/boylam dönüşümüdür; sol/sağ sırasını ve iki karenin örtüşmesini belirler | Köşe koordinatları Stitch'te girilir, `.npz`'ye `CornerGCPs` + coğrafi `SpatialTrans` yazılır (`shared/corner_gcps.py`); Extract bunlar yoksa açık hatayla durur (eski sessiz davranış kaldırıldı) |
 | 33 | Köşe koordinatları arayüzde yoktu | MATLAB bunları iletişim kutusuyla soruyordu; Python portunda `compute_spatial_transform` yazılmış ama bağlanmamıştı | ADIM 1'de kare başına NW/NE/SE/SW enlem-boylam alanları (virgül kabul, aralık ve dörtgen denetimi); geçerli değilse Stitch düğmeleri devre dışı |
 | 34 | Extract'ı tek başına çalıştıran düğme yoktu | — | **▶ Sadece Extract'ı Çalıştır** + “📥 Son Stitch çıktılarını kullan” kısayolu |
+| 35 | **Extract pencereleri yerde örtüşmüyordu** → rektifikasyon bozuk (`[38302 8657]` uyarısı, ekranda aşırı döndürülmüş görüntü) | Pencere, Stitch'te yarıları kesmek için tıklanan köşelerin merkezinden alınıyordu: her iki karede AYNI PİKSEL bölgesi. Ardışık kareler yerde onbinlerce piksel kayıktır; ORB eşleşmeleri anlamsız, `ext_stereo_rect` çıktı kutusu 1,5×'ı aşınca sessizce kesiyordu | `shared/geo_windows.py`: iki karenin coğrafi ayak izlerinin (dışbükey) kesişimi → merkezin iki görüntüdeki piksel karşılığı etrafında pencere; isteğe bağlı kullanıcı merkezi (enlem, boylam); log'da örtüşme yüzdesi |
+| 36 | Rektifikasyon uyarıları yalnızca terminaldeydi | `warnings.warn` | `run_extract` UserWarning'leri Log'a `UYARI (rektifikasyon)` olarak taşır |
+| 37 | Triangülasyon sessizce atlanıyor, `TriangulatedPoints = ImagePoints` (piksel!) oluyordu; "Georef için yeterli" yorumu yanlış | K/P matrisleri hiç üretilmiyor (aşağıda #22); ayrıca `a or b` numpy dizisinde `ValueError` verirdi | açık `TriangulationOK` bayrağı, log'da ⚠ uyarısı, sonuç alanında `st.warning`, `run_georef` bu çıktıyı reddeder; `or` → açık None kontrolü |
 | 20 | CI testleri hiç başarısız olmuyordu | `run_test()` istisnaları yakalayıp `results`'a yazıyor, `test_*` sarmalayıcıları pytest'e yansıtmıyordu (kasıtlı kırılan testte bile `8 passed`) | `conftest.py`'ye otomatik fixture: kaydedilen başarısızlıklar pytest'i başarısız eder (sabotajla doğrulandı) |
 
 ## 6. Açık Sorunlar / Sonraki Adımlar
@@ -304,11 +307,18 @@ pipeline_runner.py
     üretildiği için fark ≤1 px beklenir — gerçek bir KH-9 önizlemesinde köşe koordinatlarını bir kez kontrol edin.
 17. - [ ] **Dosya seçici yalnızca sunucu kullanıcının makinesindeyse anlamlı** (yerel pencere açar); uzak/Docker
     çalıştırmada yol elle yazılmalı. `_dialog_store` süreç genelinde paylaşılır (tek kullanıcılı yerel kullanım varsayımı).
-18. - [ ] **[SIRADAKİ İŞ] Otomatik GCP (MATLAB `geoControlPoints.m` automatic):** MATLAB, GCP'leri elle girmeden üretir:
+22. - [ ] **[KRİTİK, SIRADAKİ İŞ] Extract'ta 3B yok.** MATLAB `mainExtract.m` sırası: köşe koordinatları → `extSortImages` →
+    **`extInitTrans`** (tam görüntülerle F matrisi, K, göreli poz P1/P2, kaba homografi H) → pencere seçimi →
+    `extDisparityLoop` (H ile rektifikasyon + disparity) → **`extBundleAdjustLoop`** → **`extTriangulateLoop`**.
+    Python `run_extract` `ext_init_trans`/`ext_bundle_adjust`'ı yükleyip HİÇ çağırmıyor; `ext_stereo_rect` homografileri
+    pencere kırpıntılarından kendi başına kestiriyor; `extTriangulate` portu yok (yalnızca `shared.utils.triangulate`).
+    Sonuç: DEM üretilemez. Önce bu üç halka bağlanmalı (Georef/otomatik GCP bunun üzerine kurulur).
+18. - [ ] **Otomatik GCP (MATLAB `geoControlPoints.m` automatic) — #22'ye bağlı:** MATLAB, GCP'leri elle girmeden üretir:
     (1) örnek görüntü noktalarını `SpatialTrans` ile enlem/boylama çevirip `absor(...,'doScale')` ile kaba dönüşüm,
-    (2) triangüle DEM'i referans DEM ile anahtar nokta/tanımlayıcı (6 ölçek) + RANSAC ile eşleştirip GCP'leri iyileştirir.
-    Python'da şu an yalnızca elle GCP var. Aşama 1 mümkün; aşama 2 büyük bir port. Aşama 1'den önce
-    `ext_disparity._compute_image_points` çıktısının pencere-göreli mi mutlak mı olduğu doğrulanmalı (MATLAB `Window` ofseti ekler).
+    (2) triangüle DEM'i referans DEM ile anahtar nokta/tanımlayıcı (6 ölçek) + RANSAC ile eşleştirip GCP'leri iyileştirir;
+    sonra `geoOptiTrans` (ICP + downhill simplex, referans DEM'e karşı enlem/boylam/Z düzeltmesi — Python'da `geo_opti_trans`
+    olarak VAR; ICP `open3d` ister). Aşama 1'den önce `ext_disparity._compute_image_points` çıktısının pencere-göreli mi
+    mutlak mı olduğu doğrulanmalı (MATLAB `Window` ofseti ekler).
 19. - [ ] **Köşe → dönüşüm varsayımları:** sol kenar = kuzey (MATLAB ile aynı); Python afin uyumu kullanır, MATLAB
     nonreflective similarity. USGS örnek değerlerinde (DZB1211-500032L005) köşe artığı 0,0065° (~700 m): metaverinin kendisi
     kusurlu, GCP olarak ±km doğruluk beklenmeli.
