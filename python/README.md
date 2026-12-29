@@ -108,8 +108,12 @@ Stereo görüntü çiftinden disparity haritası ve ham nokta bulutu üretir:
   **yerdeki örtüşmesini** belirler; her iki karede de yerde AYNI noktaya ortalanmış pencere (varsayılan
   6000×6000 px) alır. Merkez, örtüşmenin ortasıdır; bulutlu/dokusuz ise "Pencere merkezi" alanına
   `enlem, boylam` girerek dokulu bir yer seçin.
+- **Kaba hizalama:** köşe koordinatları km mertebesinde hatalı olabileceğinden, sol pencerenin merkezi sağ
+  görüntüde geniş (±2500 px) bir bölgede düşük çözünürlükte (SIFT + RANSAC) aranır ve sağ pencere buna göre
+  yeniden ortalanır. Bulunamazsa Log'da uyarı çıkar ve coğrafi pencereler kullanılır.
 - `ext_filter_images`: histogram eşleştirme + CLAHE + Wiener filtresi
-- `ext_stereo_rect`: ORB + epipolar rektifikasyon
+- `ext_stereo_rect`: ORB + epipolar rektifikasyon. Çıktı girdinin 1,5 katından büyük çıkarsa (MATLAB'daki gibi)
+  **hata** verir; eskiden uyarıp çıktıyı sessizce kırpıyordu.
 - `ext_disparity`: SGBM stereo eşleştirme
 
 **Giriş:** İki `.npz` (köşe koordinatlı stitch çıktısı) — otomatik aktarılır  

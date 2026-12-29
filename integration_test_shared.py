@@ -1142,6 +1142,177 @@ def _t6f_extract_triangulates():
 
 
 # ===========================================================================
+# TEST 6g — coarse_register + run_extract entegrasyonu + rektifikasyon hata kontrolü
+# ===========================================================================
+def _pinhole_pair(mis, n=500, nb=1100, f=3000.0, B=0.4, att2=(0.3, 0.6, 0.5), seed=11):
+    """
+    Gerçekçi stereo çift: iki pinhole kamera (taban B, hafif tutum farkı), engebeli arazi.
+    Döndürür: (sol_pencere (n×n), sağ_arama (nb×nb), doğru_merkez (x, y) sağ_aramada).
+    `mis`: sağ aramanın pencere merkezinin px cinsinden yanlış hizalanması.
+    """
+    import cv2
+    rng = np.random.default_rng(seed)
+    H = 1.0
+    gsd = H / f
+    gx0, gy0, gw, gh = -0.6, -0.3, 4000, 1800
+
+    def fractal(h, w):
+        img = np.zeros((h, w), np.float32)
+        for sc, a in ((3, 1.0), (12, 0.9), (48, 0.7), (192, 0.5)):
+            z = rng.standard_normal((h // sc + 2, w // sc + 2)).astype(np.float32)
+            img += a * cv2.resize(z, (w, h), interpolation=cv2.INTER_CUBIC)
+        img = (img - img.min()) / (img.max() - img.min())
+        return (img * 255).astype(np.uint8)
+
+    tex = fractal(gh, gw)
+    zz = cv2.resize(rng.standard_normal((6, 8)).astype(np.float32), (gw, gh),
+                    interpolation=cv2.INTER_CUBIC)
+    zmap = (0.012 * zz / np.abs(zz).max()).astype(np.float32)
+
+    def rot(ax, ang):
+        c, s_ = np.cos(np.radians(ang)), np.sin(np.radians(ang))
+        return {"x": np.array([[1, 0, 0], [0, c, -s_], [0, s_, c]]),
+                "y": np.array([[c, 0, s_], [0, 1, 0], [-s_, 0, c]]),
+                "z": np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])}[ax]
+
+    nadir = np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]], float)
+
+    def render(C, att, shift_cx, size):
+        R = rot("z", att[2]) @ rot("y", att[1]) @ rot("x", att[0]) @ nadir
+        cx, cy = size / 2 + shift_cx, size / 2
+        u, v = np.meshgrid(np.arange(size, dtype=np.float64), np.arange(size, dtype=np.float64))
+        d = np.stack([(u - cx) / f, (v - cy) / f, np.ones_like(u)], -1) @ R.T
+        t = (C[2]) / (-d[..., 2])
+        for _ in range(4):
+            P = C + t[..., None] * d
+            z = cv2.remap(zmap, ((P[..., 0] - gx0) / gsd).astype(np.float32),
+                          ((P[..., 1] - gy0) / gsd).astype(np.float32),
+                          cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+            t = (C[2] - z) / (-d[..., 2])
+        P = C + t[..., None] * d
+        return cv2.remap(tex, ((P[..., 0] - gx0) / gsd).astype(np.float32),
+                         ((P[..., 1] - gy0) / gsd).astype(np.float32),
+                         cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+
+    D = f * B / H
+    left = render(np.array([0.0, 0.0, H]), (0, 0, 0), 0.0, n)
+    right = render(np.array([B, 0.0, H]), att2, D + mis, nb)
+    R2 = rot("z", att2[2]) @ rot("y", att2[1]) @ rot("x", att2[0]) @ nadir
+    pc = R2.T @ (np.array([0.0, 0.0, 0.0]) - np.array([B, 0.0, H]))
+    truth = (nb / 2 + D + mis + f * pc[0] / pc[2], nb / 2 + f * pc[1] / pc[2])
+    return left, right, truth
+
+
+def test_coarse_register():
+    section("TEST 6g · kaba hizalama, rektifikasyon hata kontrolü, run_extract entegrasyonu")
+    run_test("sol pencere merkezi 0–600 px hizasızlıkta ~birkaç px hatayla bulunur",
+             _t6g_locate)
+    run_test("dokusuz görüntüde açık neden ile başarısız olur", _t6g_flat)
+    run_test("aşırı büyük rektifikasyon artık HATA (MATLAB gibi), kırpma yok",
+             _t6g_rect_error)
+    run_test("run_extract: kaba hizalama sağ pencereyi kaydırır; başarısızsa uyarır",
+             _t6g_extract_integration)
+
+
+def _t6g_locate():
+    from coarse_register import locate_window_center
+    worst = 0.0
+    for mis in (0, 300, 600):
+        left, right, truth = _pinhole_pair(mis)
+        res = locate_window_center(left, right, scale=2)
+        assert res["ok"], (mis, res["reason"])
+        err = float(np.hypot(res["center_xy"][0] - truth[0], res["center_xy"][1] - truth[1]))
+        assert err < 15.0, f"mis={mis}: hata {err:.1f} px"
+        assert res["n_inliers"] >= 100, (mis, res["n_inliers"])
+        worst = max(worst, err)
+    return f"en kötü hata {worst:.1f} px"
+
+
+def _t6g_flat():
+    from coarse_register import locate_window_center
+    flat = np.full((400, 400), 128, np.uint8)
+    res = locate_window_center(flat, np.full((800, 800), 128, np.uint8), scale=2)
+    assert not res["ok"] and res["reason"], res
+    noise = np.random.default_rng(1).integers(0, 255, (400, 400), dtype=np.uint8)
+    other = np.random.default_rng(2).integers(0, 255, (800, 800), dtype=np.uint8)
+    res = locate_window_center(noise, other, scale=2)         # ilişkisiz gürültü
+    assert not res["ok"], "ilişkisiz görüntüler 'tamam' çıktı"
+    return res["reason"] or "ok"
+
+
+def _t6g_rect_error():
+    import importlib
+    sys.path.insert(0, str(REPO_ROOT / "python" / "2_extract"))
+    esr = importlib.import_module("ext_stereo_rect")
+    obj_l = {"Image": np.zeros((100, 120), np.uint8)}
+    obj_r = {"Image": np.zeros((100, 120), np.uint8)}
+    try:
+        esr._transform_images(obj_l, obj_r, np.diag([3.0, 3.0, 1.0]), np.eye(3))
+    except RuntimeError as e:
+        assert "çok büyük" in str(e) and "zayıf stereo" in str(e), str(e)
+        assert "RectImage" not in obj_l, "hata öncesi çıktı üretilmemeli"
+    else:
+        raise AssertionError("aşırı büyük rektifikasyon hata vermedi")
+    ok_l, ok_r = esr._transform_images({"Image": np.zeros((100, 120), np.uint8)},
+                                       {"Image": np.zeros((100, 120), np.uint8)},
+                                       np.eye(3), np.eye(3))
+    # köşe tabanlı sınırlar kapsayıcı: en fazla 1 px fazla
+    assert abs(ok_l["RectImage"].shape[0] - 100) <= 1 and abs(ok_l["RectImage"].shape[1] - 120) <= 1
+    return "RuntimeError"
+
+
+def _t6g_extract_integration():
+    sys.path.insert(0, str(REPO_ROOT / "python"))
+    import shared.coarse_register as cr_pkg
+    real = cr_pkg.locate_window_center
+    seen = {}
+
+    def fake_ok(img_l, img_r_search, scale=8, **kw):
+        seen["shapes"] = (img_l.shape, img_r_search.shape, scale)
+        h, w = img_r_search.shape[:2]
+        return {"ok": True, "center_xy": (w / 2 + 300.0, h / 2 - 50.0), "n_matches": 500,
+                "n_inliers": 480, "scale_factor": 1.001, "rotation_deg": 0.2, "reason": ""}
+
+    def fake_fail(*a, **k):
+        return {"ok": False, "center_xy": None, "n_matches": 3, "n_inliers": 0,
+                "scale_factor": None, "rotation_deg": None, "reason": "test: eşleşme yok"}
+
+    try:
+        cr_pkg.locate_window_center = fake_ok
+        fake = _FakeExtract()
+        with tempfile.TemporaryDirectory() as d:
+            files = _write_pair(d)
+            _, res, logs = _run_extract(fake, {"hex_files": files, "save_path": d,
+                                               "max_window_px": 1000, "search_margin_px": 400})
+        assert res.success, res.error
+        assert any("Kaba hizalama tamam" in m and "+300" in m and "-50" in m for m in logs), logs
+        wl, wr = fake.windows
+            # pencereler kapsayıcı (size+1 px); sağ arama = pencere ± margin
+        assert seen["shapes"][0] == (1001, 1001), seen["shapes"]
+        assert seen["shapes"][1][0] <= 1801 + 2, seen["shapes"]
+        # sağ pencere, coğrafi merkezden (+300, −50) px kaymış olmalı
+        T_l, sh, _ = _frame_T(0.0)
+        T_r, _, _ = _frame_T(-1.2)
+        from geo_windows import overlap_windows
+        geo = overlap_windows(T_l, T_r, sh, sh, size=1000)["win_r"]
+        dx, dy = (wr.mean(axis=0) - geo.mean(axis=0))
+        assert abs(dx - 300) <= 1 and abs(dy + 50) <= 1, (dx, dy)
+
+        cr_pkg.locate_window_center = fake_fail
+        fake2 = _FakeExtract()
+        with tempfile.TemporaryDirectory() as d:
+            files = _write_pair(d)
+            _, res2, logs2 = _run_extract(fake2, {"hex_files": files, "save_path": d,
+                                                  "max_window_px": 1000})
+        assert res2.success
+        assert any("kaba hizalama başarısız" in m and "eşleşme yok" in m for m in logs2), logs2
+        assert np.allclose(fake2.windows[1], geo), "başarısızlıkta coğrafi pencere korunmalı"
+    finally:
+        cr_pkg.locate_window_center = real
+    return "kayma uygulandı / geri dönüş uyarısı"
+
+
+# ===========================================================================
 # TEST 7 — shift_dem
 # ===========================================================================
 def test_shift_dem():
@@ -1402,6 +1573,7 @@ def main():
     test_file_dialog()
     test_corner_gcps()
     test_geo_windows()
+    test_coarse_register()
     test_shift_dem()
     test_read_geotiff_region()
     test_check_input()

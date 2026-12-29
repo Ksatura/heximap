@@ -409,12 +409,16 @@ def _transform_images(obj_l, obj_r, H1, H2):
 
     # Boyut sınırı kontrolü
     if np.any(out_size > np.array([w, h]) * 1.5):
-        warnings.warn(
-            f"Doğrultulmuş görüntü çok büyük ({out_size}), "
-            "kötü stereo doğrultma sonucu olabilir."
+        # MATLAB extStereoRect.m: error('Rectified image is too large ... poor stereo
+        # rectification results.'). Eskiden burada yalnızca uyarılıp çıktı girdi boyutuna
+        # KIRPILIYORDU (siyah kama + bozuk disparity) ve kırpma olmasaydı dev bir
+        # ızgara (onlarca GB) ayrılacaktı.
+        raise RuntimeError(
+            f"Rektifiye görüntü çok büyük ({int(out_size[0])}×{int(out_size[1])} px; "
+            f"girdi {w}×{h} px): zayıf stereo rektifikasyon sonucu. Sol/sağ pencereler "
+            "yerde yeterince örtüşmüyor veya eşleşmeler güvenilmez (bulut/dokusuz arazi). "
+            "Pencere merkezini bulutsuz, dokulu bir bölgeye taşıyın."
         )
-        out_size = np.array([w, h])
-        win_min  = np.array([0, 0])
 
     out_w, out_h = int(out_size[0]), int(out_size[1])
 

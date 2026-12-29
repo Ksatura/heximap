@@ -385,6 +385,47 @@ def run_extract(
         win_l = {"Window": _ov["win_l"]}
         win_r = {"Window": _ov["win_r"]}
 
+        # Kaba hizalama (MATLAB extInitTrans'ın karşılığı): köşe koordinatları km
+        # mertebesinde (yüzlerce piksel) hatalıdır; ext_stereo_rect ise pencerelerin
+        # ±200 px içinde hizalı olduğunu varsayar. Sol pencerenin merkezi, sağ
+        # görüntüde geniş bir arama bölgesinde düşük çözünürlükte bulunup sağ pencere
+        # buna göre yeniden ortalanır.
+        if params.get("coarse_align", True):
+            from shared.coarse_register import locate_window_center
+            from shared.geo_windows import window_around
+            _img_l = mat_objects_s[0]["Image"]
+            _img_r = mat_objects_s[1]["Image"]
+            _hr, _wr = _img_r.shape[:2]
+            _wl, _wrg = _ov["win_l"], _ov["win_r"]
+            _margin = int(params.get("search_margin_px", 2500))
+            _bx0 = max(1, int(_wrg[0, 0]) - _margin)
+            _by0 = max(1, int(_wrg[0, 1]) - _margin)
+            _bx1 = min(_wr, int(_wrg[1, 0]) + _margin)
+            _by1 = min(_hr, int(_wrg[1, 1]) + _margin)
+            _log(f"  Kaba hizalama: sağ görüntüde {_bx1 - _bx0 + 1}×{_by1 - _by0 + 1} px "
+                 f"arama bölgesi (±{_margin} px)…")
+            _res = locate_window_center(
+                _img_l[int(_wl[0, 1]) - 1:int(_wl[1, 1]), int(_wl[0, 0]) - 1:int(_wl[1, 0])],
+                _img_r[_by0 - 1:_by1, _bx0 - 1:_bx1],
+                scale=max(1, round(MAX_PX / 750)),
+            )
+            if _res["ok"]:
+                _cx = _bx0 + _res["center_xy"][0]
+                _cy = _by0 + _res["center_xy"][1]
+                _old = _wrg.mean(axis=0)
+                win_r = {"Window": window_around(_cx, _cy, _hr, _wr, MAX_PX)}
+                _log(f"  Kaba hizalama tamam: sağ pencere ({_cx - _old[0]:+.0f}, "
+                     f"{_cy - _old[1]:+.0f}) px kaydırıldı "
+                     f"(inlier {_res['n_inliers']}/{_res['n_matches']}, "
+                     f"ölçek {_res['scale_factor']:.3f}, dönüklük {_res['rotation_deg']:.2f}°)")
+                if abs(_cx - _old[0]) > 0.9 * _margin or abs(_cy - _old[1]) > 0.9 * _margin:
+                    _log("  UYARI: kayma arama bölgesinin sınırına yakın; "
+                         "search_margin_px artırılabilir.")
+            else:
+                _log(f"  UYARI: kaba hizalama başarısız ({_res['reason']}); coğrafi "
+                     "pencereler kullanılıyor — eşleşme kötü olabilir. Pencere merkezini "
+                     "bulutsuz, dokulu bir bölgeye taşıyın.")
+
         _log(f"  Sol pencere: {win_l['Window'].tolist()}")
         _log(f"  Sağ pencere: {win_r['Window'].tolist()}")
 
@@ -435,6 +476,13 @@ def run_extract(
         for _wm in _caught:
             if issubclass(_wm.category, UserWarning):
                 _log(f"  UYARI (rektifikasyon): {_wm.message}")
+        try:
+            _pm = rect_l.get("PointMatches")
+            _ve = np.abs(np.asarray(rect_l.get("Accuracy", {}).get("PointMatches")))
+            _log(f"  Rektifikasyon kalitesi: {_pm.shape[1]} eşleşme, dikey hata "
+                 f"medyan {np.nanmedian(_ve):.2f} px, %95 {np.nanpercentile(_ve, 95):.2f} px")
+        except Exception:
+            pass
         _log(f"  Rektifikasyon tamamlandı — "
              f"RectImage boyutu: {rect_l.get('RectImage', np.array([])).shape}")
 

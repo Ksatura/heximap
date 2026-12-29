@@ -1,7 +1,7 @@
 # DEVLOG — Heximap Python Port
 
 > **Repo:** https://github.com/Ksatura/heximap/tree/master/python  
-> **Son güncelleme:** 2026-12-28 (`2aa700d` üzerine: örtüşmeye dayalı pencereler, triangülasyon uyarısı)
+> **Son güncelleme:** 2026-12-28 (`e7de407` üzerine: kaba pencere hizalama, rektifikasyon hata kontrolü)
 
 ---
 
@@ -251,6 +251,8 @@ pipeline_runner.py
 | 35 | **Extract pencereleri yerde örtüşmüyordu** → rektifikasyon bozuk (`[38302 8657]` uyarısı, ekranda aşırı döndürülmüş görüntü) | Pencere, Stitch'te yarıları kesmek için tıklanan köşelerin merkezinden alınıyordu: her iki karede AYNI PİKSEL bölgesi. Ardışık kareler yerde onbinlerce piksel kayıktır; ORB eşleşmeleri anlamsız, `ext_stereo_rect` çıktı kutusu 1,5×'ı aşınca sessizce kesiyordu | `shared/geo_windows.py`: iki karenin coğrafi ayak izlerinin (dışbükey) kesişimi → merkezin iki görüntüdeki piksel karşılığı etrafında pencere; isteğe bağlı kullanıcı merkezi (enlem, boylam); log'da örtüşme yüzdesi |
 | 36 | Rektifikasyon uyarıları yalnızca terminaldeydi | `warnings.warn` | `run_extract` UserWarning'leri Log'a `UYARI (rektifikasyon)` olarak taşır |
 | 37 | Triangülasyon sessizce atlanıyor, `TriangulatedPoints = ImagePoints` (piksel!) oluyordu; "Georef için yeterli" yorumu yanlış | K/P matrisleri hiç üretilmiyor (aşağıda #22); ayrıca `a or b` numpy dizisinde `ValueError` verirdi | açık `TriangulationOK` bayrağı, log'da ⚠ uyarısı, sonuç alanında `st.warning`, `run_georef` bu çıktıyı reddeder; `or` → açık None kontrolü |
+| 38 | Rektifikasyon hâlâ bozuktu (`[39919 20818]`, aşırı dönük görüntü) — pencereler coğrafi olarak doğru ama yeterince hizalı değildi | `ext_stereo_rect._block_match` her sol bloğu sağda AYNI konumda ±200 px tamponla arar. Köşe koordinatları km hatalıdır (≫200 px). Gerçekçi pinhole sentetik çiftte (iki kamera, taban B/H=0,4, hafif tutum farkı, engebe): 0 px hizasızlıkta inlier %95, dönüklük ≈0°, çıktı 1,08×1,02; 400 px'te inlier %4, dönüklük −59…−133°, çıktı ≈2× | `shared/coarse_register.py` (MATLAB `extInitTrans` karşılığı): sol pencere merkezi, sağ görüntüde ±2500 px'lik arama bölgesinde 1/8 çözünürlükte SIFT+RANSAC (benzerlik) ile bulunur, sağ pencere yeniden ortalanır. Sentetikte 0–600 px hizasızlığın hepsinde ~3–6 px hata, 540+ inlier |
+| 39 | Aşırı büyük rektifikasyon uyarılıp çıktı girdi boyutuna kırpılıyordu (siyah kama + bozuk disparity) | `_transform_images`; kırpma olmasaydı 39919×20818'lik ızgara onlarca GB tutardı. MATLAB `extStereoRect.m`: `error('Rectified image is too large ... poor stereo rectification results')` | `RuntimeError` + yönlendirici mesaj; Log'a eşleşme sayısı ve dikey hata (medyan/%95) yazılır |
 | 20 | CI testleri hiç başarısız olmuyordu | `run_test()` istisnaları yakalayıp `results`'a yazıyor, `test_*` sarmalayıcıları pytest'e yansıtmıyordu (kasıtlı kırılan testte bile `8 passed`) | `conftest.py`'ye otomatik fixture: kaydedilen başarısızlıklar pytest'i başarısız eder (sabotajla doğrulandı) |
 
 ## 6. Açık Sorunlar / Sonraki Adımlar
@@ -307,6 +309,14 @@ pipeline_runner.py
     üretildiği için fark ≤1 px beklenir — gerçek bir KH-9 önizlemesinde köşe koordinatlarını bir kez kontrol edin.
 17. - [ ] **Dosya seçici yalnızca sunucu kullanıcının makinesindeyse anlamlı** (yerel pencere açar); uzak/Docker
     çalıştırmada yol elle yazılmalı. `_dialog_store` süreç genelinde paylaşılır (tek kullanıcılı yerel kullanım varsayımı).
+23. - [ ] **Sentetik testin sınırı (dürüst not):** İlk denemem saf yatay kaymalı (epipol sonsuzda) *dejenere* bir çift kullandı;
+    orada `stereoRectifyUncalibrated` keyfi 117°–163° döndürdü. Bu gerçekçi değildi ve geri alındı; gerçekçi pinhole çiftte
+    algoritma hizalı pencerede düzgün çalışıyor. Ancak epipol sonsuza yakınken ortak dönüklük kötü şartlıdır (100 px
+    hizasızlıkta bile −25° görüldü); MATLAB da aynı OpenCV çağrısını kullanır. Gerçek KH-9 çiftiyle doğrulanmadı.
+24. - [ ] **Köşe koordinatı → piksel eşlemesi tüm dikilmiş görüntü boyutunu kullanır** (MATLAB ile aynı), veri alanının
+    (film kenarları, veri şeridi: “Veri satırı aralığı 39-32926”) dışındaki kenar boşluklarını hesaba katmaz; bu, köşe
+    hatasına eklenir. ML ile köşe tespiti gerekmez; klasik kenar/eşik analiziyle veri alanı bulunabilir. Stitch'in kendisi
+    sağlıklı görünüyor (RANSAC inlier %81/%67, dönüklük 0,24°/0,04°).
 22. - [ ] **[KRİTİK, SIRADAKİ İŞ] Extract'ta 3B yok.** MATLAB `mainExtract.m` sırası: köşe koordinatları → `extSortImages` →
     **`extInitTrans`** (tam görüntülerle F matrisi, K, göreli poz P1/P2, kaba homografi H) → pencere seçimi →
     `extDisparityLoop` (H ile rektifikasyon + disparity) → **`extBundleAdjustLoop`** → **`extTriangulateLoop`**.

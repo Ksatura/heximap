@@ -95,7 +95,7 @@ def point_in_convex(pt, poly) -> bool:
     return True
 
 
-def _window_around(cx: float, cy: float, h: int, w: int, size: int) -> np.ndarray:
+def window_around(cx: float, cy: float, h: int, w: int, size: int) -> np.ndarray:
     """(cx, cy) merkezli, görüntü içinde kalan size×size pencere (1-tabanlı, kapsayıcı)."""
     half = size // 2
     x0 = int(round(cx)) - half
@@ -144,7 +144,7 @@ def overlap_windows(T_l, T_r, shape_l, shape_r, size: int = 6000,
         h, w = int(shape[0]), int(shape[1])
         xy = np.linalg.solve(np.asarray(T, dtype=float),
                              np.array([center[0], center[1], 1.0]))
-        wins.append(_window_around(xy[0], -xy[1], h, w, size))
+        wins.append(window_around(xy[0], -xy[1], h, w, size))
 
     return {
         "win_l": wins[0], "win_r": wins[1],
